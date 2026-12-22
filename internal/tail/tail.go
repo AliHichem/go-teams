@@ -11,7 +11,10 @@ import (
 
 // Tailer tracks a byte offset into a file. A trailing partial line is held
 // back until its newline arrives. If the file shrinks or is replaced by another
-// file at the same path, reading restarts at 0.
+// file at the same path, reading restarts at 0. Replacement is detected by
+// file identity (os.SameFile), so a replacement of any size is caught. Known
+// limit: if the filesystem reuses the old file's inode for the new file, the
+// replacement is missed.
 type Tailer struct {
 	path      string
 	off       int64
