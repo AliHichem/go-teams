@@ -11,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"go-teams/internal/feed"
 	"go-teams/internal/model"
 	"go-teams/internal/sessions"
+	"go-teams/internal/tui"
 	"go-teams/internal/worklog"
 )
 
@@ -21,7 +23,13 @@ const defaultWorklog = "/app/ai-playground/__shared__/worklog.jsonl"
 func main() {
 	worklogPath := flag.String("worklog", envOr("WORKLOG_FILE", defaultWorklog), "work log JSONL (env WORKLOG_FILE)")
 	sessionsRoot := flag.String("sessions", "", "omp sessions root (default ~/.omp/agent/sessions)")
-	tailN := flag.Int("tail", 5, "conversation messages to print per task")
+	tailN := flag.Int("tail", 5, "conversation messages to print per task with -print")
+	printOnly := flag.Bool("print", false, "print a snapshot and exit instead of the live view")
+	flag.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: go-teams [flags]")
+		fmt.Fprintln(os.Stderr, "live view keys: up/k and down/j move the selection, q quits")
+		flag.PrintDefaults()
+	}
 	flag.Parse()
 
 	root := *sessionsRoot
@@ -32,7 +40,13 @@ func main() {
 		}
 		root = filepath.Join(home, ".omp", "agent", "sessions")
 	}
-	if err := run(os.Stdout, *worklogPath, root, *tailN); err != nil {
+	if *printOnly {
+		if err := run(os.Stdout, *worklogPath, root, *tailN); err != nil {
+			fail(err)
+		}
+		return
+	}
+	if err := tui.Run(feed.New(*worklogPath, root)); err != nil {
 		fail(err)
 	}
 }

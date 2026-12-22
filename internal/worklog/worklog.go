@@ -79,6 +79,12 @@ func NewReader(path string) *Reader {
 	return &Reader{t: tail.New(path)}
 }
 
+// Restarted reports whether the log was truncated or replaced since the
+// previous call; the events from before that are no longer in the log.
+func (r *Reader) Restarted() bool {
+	return r.t.Restarted()
+}
+
 // Next returns the valid events appended since the previous call.
 func (r *Reader) Next() ([]Event, error) {
 	lines, err := r.t.Next()

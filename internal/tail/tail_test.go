@@ -71,3 +71,28 @@ func TestNextRestartsAfterTruncation(t *testing.T) {
 		t.Fatalf("after truncation = %q, want [new]", got)
 	}
 }
+
+func TestNextRestartsAfterReplacementByLargerFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.jsonl")
+	appendFile(t, path, "one\n")
+	tl := New(path)
+	lines(t, tl)
+
+	next := path + ".next"
+	if err := os.WriteFile(next, []byte("x\ny\nz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, path); err != nil {
+		t.Fatal(err)
+	}
+	if got := lines(t, tl); len(got) != 3 || got[0] != "x" || got[2] != "z" {
+		t.Fatalf("after replacement = %q, want [x y z]", got)
+	}
+	if !tl.Restarted() {
+		t.Fatal("Restarted() = false after replacement, want true")
+	}
+	lines(t, tl)
+	if tl.Restarted() {
+		t.Fatal("Restarted() = true on an idle read, want false")
+	}
+}

@@ -10,19 +10,29 @@ import (
 )
 
 // Tailer tracks a byte offset into a file. A trailing partial line is held
-// back until its newline arrives. If the file shrinks, reading restarts at 0.
+// back until its newline arrives. If the file shrinks or is replaced by another
+// file at the same path, reading restarts at 0.
 type Tailer struct {
-	path string
-	off  int64
+	path      string
+	off       int64
+	id        os.FileInfo // file read last; nil before the first read
+	restarted bool
 }
 
 func New(path string) *Tailer {
 	return &Tailer{path: path}
 }
 
+// Restarted reports whether the last Next started over at offset 0 because the
+// file was truncated or replaced after earlier reads.
+func (t *Tailer) Restarted() bool {
+	return t.restarted
+}
+
 // Next returns the complete lines appended since the previous call.
 // A missing file yields no lines and no error.
 func (t *Tailer) Next() ([][]byte, error) {
+	t.restarted = false
 	f, err := os.Open(t.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -36,9 +46,11 @@ func (t *Tailer) Next() ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st.Size() < t.off {
+	if t.off > 0 && (st.Size() < t.off || !os.SameFile(t.id, st)) {
 		t.off = 0
+		t.restarted = true
 	}
+	t.id = st
 	if _, err := f.Seek(t.off, io.SeekStart); err != nil {
 		return nil, err
 	}

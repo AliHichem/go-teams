@@ -56,6 +56,12 @@ func NewReader(path string) *Reader {
 	return &Reader{Path: path, t: tail.New(path)}
 }
 
+// Restarted reports whether the transcript was truncated or replaced since the
+// previous call; the records from before that are no longer in the file.
+func (r *Reader) Restarted() bool {
+	return r.t.Restarted()
+}
+
 // Next returns the conversation records appended since the previous call.
 func (r *Reader) Next() ([]Record, error) {
 	lines, err := r.t.Next()
