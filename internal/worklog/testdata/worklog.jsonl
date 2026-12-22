@@ -1,0 +1,7 @@
+{"ts":"2026-12-22T22:19:10Z","agent":"pm","task_id":"T-001","event":"assigned","title":"Build worklog","note":"delegated to jon","future_field":{"x":1}}
+{"ts":"2026-12-22T23:12:41Z","agent":"jon","task_id":"T-002","event":"started","title":"Add session path","session":"/home/agent/.omp/agent/sessions/--app-ai-playground-jon--/2026-12-22T23-12-00-000Z_abc.jsonl"}
+{"ts":"2026-12-22T23:13:00Z","agent":"jon","task_id":"T-002","event":"reviewed","title":"unknown event kind"}
+this line is not json
+{"ts":"2026-12-22T23:14:00Z","agent":"lili","task_id":"T-003","event":"started","title":"skeleton","session":"relative/path.jsonl"}
+{"ts":"2026-12-22T23:15:00Z","agent":"lili","event":"started","title":"no task id"}
+{"ts":"2026-12-22T23:16:00Z","agent":"jon","task_id":"T-002","event":"done","title":"Add session path"}

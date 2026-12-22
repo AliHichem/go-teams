@@ -1,0 +1,8 @@
+{"type":"title","v":1,"title":"x"}
+{"type":"session","version":3,"id":"01","timestamp":"2026-12-22T21:46:17.755Z","cwd":"/app/ai-playground/lili"}
+{"type":"model_change","id":"m1","timestamp":"2026-12-22T21:46:17.827Z","model":"opencode-go/claude-haiku-5-5"}
+{"type":"message","id":"1","timestamp":"2026-12-22T21:47:00.000Z","message":{"role":"user","content":"Start T-003"}}
+{"type":"message","id":"2","timestamp":"2026-12-22T21:47:05.000Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"Reading files"},{"type":"toolCall","name":"read"}]}}
+{"type":"message","id":"3","timestamp":"2026-12-22T21:47:06.000Z","message":{"role":"assistant","content":[{"type":"toolCall","name":"read"}]}}
+{"type":"custom_message","id":"4","timestamp":"2026-12-22T21:48:00.000Z","customType":"irc:incoming","content":"PM: ack","display":true}
+{"type":"model_usage","id":"5","timestamp":"2026-12-22T21:48:01.000Z"}
