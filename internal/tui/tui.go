@@ -57,6 +57,7 @@ var members = map[string]struct{ role, color string }{
 
 // Run shows the feed until the user quits. The board is the starting view.
 func Run(f *feed.Feed) error {
+	ensureColour()
 	if kittyOn {
 		if err := transmitAvatars(os.Stdout); err != nil {
 			return err
