@@ -27,7 +27,7 @@ func main() {
 	printOnly := flag.Bool("print", false, "print a snapshot and exit instead of the live view")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: go-teams [flags]")
-		fmt.Fprintln(os.Stderr, "live view keys: up/k and down/j move the selection, q quits")
+		fmt.Fprintln(os.Stderr, "live view keys: tab switches list and board; up/k, down/j move; left/right change lane on the board; q quits")
 		flag.PrintDefaults()
 	}
 	flag.Parse()

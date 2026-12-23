@@ -14,6 +14,7 @@ type Feed struct {
 	root   string
 	events []worklog.Event
 	trs    map[string]*transcript
+	sess   []sessions.Session // transcripts seen by the last Poll
 }
 
 type transcript struct {
@@ -63,11 +64,19 @@ func (f *Feed) Poll() ([]*model.Task, error) {
 		}
 		tr.recs = append(tr.recs, recs...)
 		sess = append(sess, sessions.Session{
-			Path:    p,
-			Cwd:     tr.r.Cwd,
-			Started: tr.r.Started,
-			Records: tr.recs,
+			Path:     p,
+			Cwd:      tr.r.Cwd,
+			Started:  tr.r.Started,
+			Modified: tr.r.Modified,
+			Last:     tr.r.Last,
+			Records:  tr.recs,
 		})
 	}
+	f.sess = sess
 	return model.Build(f.events, sess), first
+}
+
+// Sessions returns the transcripts seen by the last Poll.
+func (f *Feed) Sessions() []sessions.Session {
+	return f.sess
 }

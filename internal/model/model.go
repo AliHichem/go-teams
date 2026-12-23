@@ -77,6 +77,12 @@ func pick(sess []sessions.Session, index map[string]int, want, owner string) *se
 			return &sess[i]
 		}
 	}
+	return Newest(sess, owner)
+}
+
+// Newest returns the newest transcript whose worktree (base of cwd) equals
+// owner, or nil if there is none.
+func Newest(sess []sessions.Session, owner string) *sessions.Session {
 	if owner == "" {
 		return nil
 	}

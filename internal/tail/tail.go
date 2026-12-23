@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"time"
 )
 
 // Tailer tracks a byte offset into a file. A trailing partial line is held
@@ -30,6 +31,14 @@ func New(path string) *Tailer {
 // file was truncated or replaced after earlier reads.
 func (t *Tailer) Restarted() bool {
 	return t.restarted
+}
+
+// ModTime returns the modification time of the file read last; zero before the first read.
+func (t *Tailer) ModTime() time.Time {
+	if t.id == nil {
+		return time.Time{}
+	}
+	return t.id.ModTime()
 }
 
 // Next returns the complete lines appended since the previous call.
