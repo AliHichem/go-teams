@@ -9,6 +9,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,8 +32,8 @@ const (
 	stackBelow = 100 // board panes stack vertically narrower than this, columns
 	agentsW    = 30  // board agents pane width cap, columns
 	taskW      = 36  // board task pane width cap, columns
-	hintsBoard = "[tab] list  [up/down] move  [left/right] lane  [c] scroll chat  [q] quit"
-	hintsChat  = "[up/down] scroll chat  [c/esc] leave chat  [tab] list  [q] quit"
+	hintsBoard = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [q] Quit"
+	hintsChat  = "[^/v] Scroll  [c/esc] Leave chat  [Tab] Switch Pane  [q] Quit"
 )
 
 var (
@@ -49,7 +50,7 @@ var (
 // members is the display role and avatar colour of each roster agent. Agents not
 // listed get no role and a neutral colour.
 var members = map[string]struct{ role, color string }{
-	"pm":    {"PM", "5"},
+	"pm":    {"manager", "5"},
 	"jon":   {"core", "4"},
 	"lili":  {"TUI", "2"},
 	"david": {"web", "3"},
@@ -223,7 +224,11 @@ func (a app) boardPos(cols []board.Column) (int, int) {
 // boardView draws the top bar, the kanban row, the three panes, the error line
 // when there is one, and the key hints.
 func (a app) boardView() string {
-	kanbanH := max(a.height*3/10, 6)
+	stacked := a.width < stackBelow
+	kanbanH := max(a.height/5, 5)
+	if stacked {
+		kanbanH = 1
+	}
 	errH := 0
 	if a.err != nil {
 		errH = 1
@@ -240,21 +245,27 @@ func (a app) boardView() string {
 	return strings.Join(append(parts, clip(hints, a.width)), "\n")
 }
 
-// topBar is the team name, the task count of each lane, the work log path and
-// the current time, on one line.
+// topBar is the counts of roster agents and tasks, the log links, the session
+// name (the work log file name without extension) and the current time.
 func (a app) topBar() string {
-	cols := board.Columns(a.tasks)
-	parts := make([]string, 0, len(cols))
-	for _, col := range cols {
-		parts = append(parts, fmt.Sprintf("%s %d", strings.ToLower(laneLabel(col.Name)), len(col.Tasks)))
-	}
-	left := boldStyle.Render("go-teams") + "  " + strings.Join(parts, " · ") + "  " + a.feed.WorklogPath()
-	return clip(left+"  "+time.Now().Format("15:04:05"), a.width)
+	p := a.feed.WorklogPath()
+	session := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+	left := boldStyle.Render(fmt.Sprintf("AGENTS [%d]", len(a.agents))) + " * " +
+		boldStyle.Render(fmt.Sprintf("TASKS [%d]", len(a.tasks))) + " * LOGS * CONFIG"
+	return clip(left+"  "+session+"  "+time.Now().Format("15:04:05"), a.width)
 }
 
-// kanban draws one pane per lane, h lines tall.
+// kanban draws one pane per lane, h lines tall. In a stacked layout (h == 1)
+// it is one line of lane counts.
 func (a app) kanban(h int) string {
 	cols := board.Columns(a.tasks)
+	if h == 1 {
+		parts := make([]string, 0, len(cols))
+		for _, col := range cols {
+			parts = append(parts, fmt.Sprintf("%s (%d)", laneLabel(col.Name), len(col.Tasks)))
+		}
+		return clip(strings.Join(parts, " · "), a.width)
+	}
 	selC, selR := a.boardPos(cols)
 
 	laneW := max(a.width/len(cols), 4)
@@ -280,8 +291,9 @@ func (a app) kanban(h int) string {
 func (a app) body(h int) string {
 	agentsH := 3*len(a.agents) + 2
 	if a.width < stackBelow {
-		taskH := min(10, h/3)
-		agentsH = min(agentsH, h/2)
+		// The conversation keeps at least 10 lines; agents and task yield first.
+		agentsH = min(agentsH, h*4/10)
+		taskH := min(9, h/4)
 		chatH := h - agentsH - taskH
 		return lipgloss.JoinVertical(lipgloss.Left,
 			pane(a.agentRows(a.width-2, agentsH-2), a.width, agentsH),
@@ -298,22 +310,28 @@ func (a app) body(h int) string {
 }
 
 // agentRows is one 3-line card per roster agent: avatar, name and role, the
-// state badge, and the agent's current task.
+// state badge, and the agent's current task. The card of the selected task's
+// owner is marked.
 func (a app) agentRows(w, room int) []string {
+	owner := ""
+	if len(a.tasks) > 0 {
+		owner = a.tasks[a.sel].Owner
+	}
 	rows := make([]string, 0, 3*len(a.agents))
 	for _, l := range a.agents {
-		rows = append(rows,
-			clip(avatar(l.Agent)+" "+boldStyle.Render(l.Agent)+" "+dimStyle.Render(members[l.Agent].role), w),
-			"  "+badge(l.State),
-			clip("  "+a.taskLine(l.Agent), w))
+		head := avatar(l.Agent) + " " + boldStyle.Render(l.Agent) + " " + dimStyle.Render(members[l.Agent].role)
+		if l.Agent == owner {
+			head += " " + errStyle.Render("<-- SELECTED")
+		}
+		rows = append(rows, clip(head, w), "  "+badge(l.State), clip("  ↳ Task: "+a.taskTitle(l.Agent), w))
 	}
 	return fit(rows, room)
 }
 
-// taskLine is the agent's current task id and title, or "no task".
-func (a app) taskLine(agent string) string {
+// taskTitle is the title of the agent's current task, or "no task".
+func (a app) taskTitle(agent string) string {
 	if t := a.currentTask(agent); t != nil {
-		return t.ID + " " + t.Title
+		return t.Title
 	}
 	return "no task"
 }
@@ -331,10 +349,10 @@ func avatar(agent string) string {
 	return lipgloss.NewStyle().Background(lipgloss.Color(color)).Foreground(lipgloss.Color("0")).Bold(true).Render(" " + initials + " ")
 }
 
-// badge is the agent's state in capitals: green when working, amber when
-// waiting, grey otherwise.
+// badge is the agent's state in capitals, "[* WORKING]" style: green when
+// working, amber when waiting, grey otherwise.
 func badge(s status.State) string {
-	label := "[" + strings.ToUpper(string(s)) + "]"
+	label := "[* " + strings.ToUpper(string(s)) + "]"
 	switch s {
 	case status.Working:
 		return lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Render(label)
@@ -361,25 +379,27 @@ func (a app) currentTask(agent string) *model.Task {
 	return cur
 }
 
-// chatPane is the selected task's conversation in a bordered pane, w x h. The
-// border is highlighted while the chat has focus.
+// chatPane is the selected task's conversation in a bordered pane, w x h: the
+// title, the bubbles, and a disabled input line. The border is highlighted
+// while the chat has focus.
 func (a app) chatPane(w, h int) string {
 	style := paneBorder
 	if a.chatFocus {
 		style = focusBorder
 	}
-	rows := append([]string{a.chatHeader(w - 2)}, a.chatRows(w-2, h-3)...)
+	rows := append([]string{a.chatHeader(w - 2)}, a.chatRows(w-2, h-4)...)
+	rows = append(rows, dimStyle.Render(clip("Send message to active group...", w-2)))
 	return paneWith(style, rows, w, h)
 }
 
-// chatHeader is the conversation title: the selected task, its owner, and how
-// far back the chat is scrolled.
+// chatHeader is the conversation title, "CONVERSATION: <owner> <-> team", and
+// how far back the chat is scrolled.
 func (a app) chatHeader(w int) string {
 	if len(a.tasks) == 0 {
 		return boldStyle.Render("CONVERSATION")
 	}
 	t := a.tasks[a.sel]
-	s := boldStyle.Render("CONVERSATION") + "  " + t.ID + "  " + ownerOf(t)
+	s := boldStyle.Render("CONVERSATION: "+ownerOf(t)) + " <-> team"
 	if a.chatBack > 0 {
 		s += dimStyle.Render(fmt.Sprintf("  scrolled back %d", a.chatBack))
 	}
@@ -405,6 +425,12 @@ func (a app) chatRows(w, room int) []string {
 		b := bubble(ownerOf(t), t.Conversation[i], w, bw)
 		n := strings.Count(b, "\n") + 1
 		if used+n > room {
+			// A bubble taller than the pane shows its first lines, so the sender
+			// and time stay visible.
+			if len(blocks) == 0 && room > 0 {
+				blocks = append(blocks, strings.Join(strings.Split(b, "\n")[:room], "\n"))
+				used = room
+			}
 			break
 		}
 		blocks = append(blocks, b)
@@ -420,9 +446,9 @@ func (a app) chatRows(w, room int) []string {
 	return rows
 }
 
-// bubble is one message in a bordered box. The owner's messages sit on the
-// right, everything else on the left. The box is bw columns wide, in a w-wide
-// row.
+// bubble is one message: a sender and time line, then the text in a bordered
+// box. The owner's messages sit on the right, everything else on the left. The
+// box is bw columns wide, in a w-wide row.
 func bubble(owner string, r sessions.Record, w, bw int) string {
 	sender, own := senderOf(owner, r)
 	head := boldStyle.Render(sender) + "  " + dimStyle.Render(stamp(r.Time))
@@ -436,7 +462,8 @@ func bubble(owner string, r sessions.Record, w, bw int) string {
 		style = ownBubble
 		pos = lipgloss.Right
 	}
-	return lipgloss.PlaceHorizontal(w, pos, style.Width(bw-2).Render(head+"\n"+body))
+	return lipgloss.PlaceHorizontal(w, pos, head) + "\n" +
+		lipgloss.PlaceHorizontal(w, pos, style.Width(bw-2).Render(body))
 }
 
 // senderOf names the sender of a transcript record and reports whether it is
@@ -463,8 +490,8 @@ func (a app) taskRows(w, room int) []string {
 	}
 	t := a.tasks[a.sel]
 	rows := []string{
-		boldStyle.Render(t.Title),
-		dimStyle.Render(t.ID),
+		boldStyle.Render("CURRENT TASK: " + t.ID),
+		t.Title,
 		"owner     " + ownerOf(t),
 		"state     " + stateLabel(t.State),
 		"assigned  " + stampOf(t, worklog.Assigned),
