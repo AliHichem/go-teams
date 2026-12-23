@@ -46,14 +46,14 @@ func TestClassifyIdle(t *testing.T) {
 	}
 }
 
-func TestLinesUseNewestTranscriptOfWorktree(t *testing.T) {
+func TestLinesRosterOrderNewestTranscript(t *testing.T) {
 	sess := []sessions.Session{
 		{Path: "old", Cwd: "/app/ai-playground/lili", Started: now.Add(-2 * time.Hour), Modified: now, Last: sessions.Turn{Role: "user"}},
 		{Path: "new", Cwd: "/app/ai-playground/lili", Started: now.Add(-time.Hour), Modified: now, Last: sessions.Turn{Role: "assistant"}},
 		{Path: "jon", Cwd: "/app/ai-playground/jon", Started: now, Modified: now, Last: sessions.Turn{Role: "toolResult"}},
 	}
-	got := Lines(now, sess, []string{"lili", "david", "jon"})
-	want := []Line{{"lili", Waiting}, {"david", Idle}, {"jon", Working}}
+	got := Lines(now, sess)
+	want := []Line{{"pm", Idle}, {"jon", Working}, {"lili", Waiting}, {"david", Idle}}
 	if len(got) != len(want) {
 		t.Fatalf("got %d lines, want %d", len(got), len(want))
 	}
@@ -64,10 +64,31 @@ func TestLinesUseNewestTranscriptOfWorktree(t *testing.T) {
 	}
 }
 
-func TestOwnersDistinctInOrder(t *testing.T) {
-	tasks := []*model.Task{{Owner: "lili"}, {Owner: ""}, {Owner: "jon"}, {Owner: "lili"}}
-	got := Owners(tasks)
-	if len(got) != 2 || got[0] != "lili" || got[1] != "jon" {
-		t.Errorf("Owners = %v, want [lili jon]", got)
+func TestLinesPMUsesMveekDir(t *testing.T) {
+	sess := []sessions.Session{
+		{Path: "pm", Cwd: "/app/mveek", Started: now, Modified: now, Last: sessions.Turn{Role: "assistant", ToolCalls: true}},
+	}
+	got := Lines(now, sess)
+	if got[0] != (Line{"pm", Working}) {
+		t.Errorf("pm line = %+v, want pm working from /app/mveek", got[0])
+	}
+}
+
+func TestLinesOmitsOwnersOutsideRoster(t *testing.T) {
+	sess := []sessions.Session{
+		{Path: "kilo", Cwd: "/app/ai-playground/kilo", Started: now, Modified: now, Last: sessions.Turn{Role: "user"}},
+		{Path: "omp", Cwd: "/app/ai-playground/omp", Started: now, Modified: now, Last: sessions.Turn{Role: "user"}},
+	}
+	got := Lines(now, sess)
+	if len(got) != len(model.Roster) {
+		t.Fatalf("got %d lines, want the %d roster agents", len(got), len(model.Roster))
+	}
+	for i, m := range model.Roster {
+		if got[i].Agent != m.Agent {
+			t.Errorf("line %d = %s, want %s", i, got[i].Agent, m.Agent)
+		}
+		if got[i].State != Idle {
+			t.Errorf("%s = %s, want idle: no transcript in its dir", m.Agent, got[i].State)
+		}
 	}
 }

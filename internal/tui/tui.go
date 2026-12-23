@@ -62,7 +62,7 @@ type pollMsg struct {
 // is scheduled from Update when this result arrives.
 func poll(f *feed.Feed) tea.Msg {
 	tasks, err := f.Poll()
-	agents := status.Lines(time.Now(), f.Sessions(), status.Owners(tasks))
+	agents := status.Lines(time.Now(), f.Sessions())
 	return pollMsg{tasks: tasks, agents: agents, err: err}
 }
 

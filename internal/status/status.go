@@ -45,30 +45,16 @@ func Classify(last sessions.Turn, mod, now time.Time) State {
 	return Idle
 }
 
-// Lines returns each owner's state from the newest transcript of its worktree.
-// An owner with no transcript is idle.
-func Lines(now time.Time, sess []sessions.Session, owners []string) []Line {
-	lines := make([]Line, 0, len(owners))
-	for _, o := range owners {
+// Lines returns every roster agent's state, in roster order, from the newest
+// transcript of its worktree. An agent with no transcript is idle.
+func Lines(now time.Time, sess []sessions.Session) []Line {
+	lines := make([]Line, 0, len(model.Roster))
+	for _, m := range model.Roster {
 		st := Idle
-		if s := model.Newest(sess, o); s != nil {
+		if s := model.Newest(sess, m.Dir); s != nil {
 			st = Classify(s.Last, s.Modified, now)
 		}
-		lines = append(lines, Line{Agent: o, State: st})
+		lines = append(lines, Line{Agent: m.Agent, State: st})
 	}
 	return lines
-}
-
-// Owners returns the distinct task owners in first-seen order.
-func Owners(tasks []*model.Task) []string {
-	seen := make(map[string]bool)
-	var owners []string
-	for _, t := range tasks {
-		if t.Owner == "" || seen[t.Owner] {
-			continue
-		}
-		seen[t.Owner] = true
-		owners = append(owners, t.Owner)
-	}
-	return owners
 }

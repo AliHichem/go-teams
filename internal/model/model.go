@@ -25,7 +25,7 @@ type Task struct {
 //
 // The owner is the agent of the latest assigned or started event. A started
 // event's session is used when that transcript is loaded. Otherwise the newest
-// transcript whose worktree (base of cwd) equals the owner is used. Transcripts
+// transcript of the owner's roster dir (base of cwd) is used. Transcripts
 // for other worktrees are never attached.
 func Build(events []worklog.Event, sess []sessions.Session) []*Task {
 	index := make(map[string]int, len(sess))
@@ -71,25 +71,54 @@ func Build(events []worklog.Event, sess []sessions.Session) []*Task {
 	return tasks
 }
 
+// Member is a roster agent and the worktree dir (base of cwd) its transcripts
+// live in.
+type Member struct {
+	Agent string
+	Dir   string
+}
+
+// Roster is the fixed set of agents, in display order.
+var Roster = []Member{
+	{"pm", "mveek"},
+	{"jon", "jon"},
+	{"lili", "lili"},
+	{"david", "david"},
+}
+
+// DirOf returns the worktree dir of a roster agent.
+func DirOf(agent string) (string, bool) {
+	for _, m := range Roster {
+		if m.Agent == agent {
+			return m.Dir, true
+		}
+	}
+	return "", false
+}
+
 func pick(sess []sessions.Session, index map[string]int, want, owner string) *sessions.Session {
 	if want != "" {
 		if i, ok := index[want]; ok {
 			return &sess[i]
 		}
 	}
-	return Newest(sess, owner)
+	dir, ok := DirOf(owner)
+	if !ok {
+		return nil
+	}
+	return Newest(sess, dir)
 }
 
 // Newest returns the newest transcript whose worktree (base of cwd) equals
-// owner, or nil if there is none.
-func Newest(sess []sessions.Session, owner string) *sessions.Session {
-	if owner == "" {
+// dir, or nil if there is none.
+func Newest(sess []sessions.Session, dir string) *sessions.Session {
+	if dir == "" {
 		return nil
 	}
 	var best *sessions.Session
 	for i := range sess {
 		s := &sess[i]
-		if filepath.Base(s.Cwd) != owner {
+		if filepath.Base(s.Cwd) != dir {
 			continue
 		}
 		if best == nil || s.Started.After(best.Started) {
