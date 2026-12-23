@@ -9,13 +9,12 @@ package tui
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 
 	"go-teams/internal/board"
@@ -31,7 +30,7 @@ const (
 	maxList    = 40  // list view left pane width cap, columns
 	previewB   = 512 // bytes of a message shown per conversation line
 	stackBelow = 100 // board panes stack vertically narrower than this, columns
-	agentsW    = 30  // board agents pane width cap, columns
+	agentsW    = 40  // board agents pane width cap, columns
 	taskW      = 36  // board task pane width cap, columns
 	hintsBoard = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [q] Quit"
 	hintsChat  = "[^/v] Scroll  [c/esc] Leave chat  [Tab] Switch Pane  [q] Quit"
@@ -58,13 +57,7 @@ var members = map[string]struct{ role, color string }{
 // Run shows the feed until the user quits. The board is the starting view.
 func Run(f *feed.Feed) error {
 	ensureColour()
-	if kittyOn {
-		if err := transmitAvatars(os.Stdout); err != nil {
-			return err
-		}
-		defer clearAvatars(os.Stdout)
-	}
-	_, err := tea.NewProgram(app{feed: f, boardMode: true}, tea.WithAltScreen()).Run()
+	_, err := tea.NewProgram(app{feed: f, boardMode: true}).Run()
 	return err
 }
 
@@ -113,7 +106,7 @@ func (a app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.tasks, a.agents, a.err = msg.tasks, msg.agents, msg.err
 		a.sel = clamp(a.sel, len(a.tasks))
 		return a, a.pollLater()
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		key := msg.String()
 		switch {
 		case key == "q" || key == "ctrl+c":
@@ -152,12 +145,21 @@ func clamp(i, n int) int {
 	return i
 }
 
-func (a app) View() string {
+// altScreen is a full-screen view of content with the pictures drawn over it.
+func altScreen(content string, imgs []tea.Image) tea.View {
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.Images = imgs
+	return v
+}
+
+// View renders the screen. The board draws the agent pictures over blank cells.
+func (a app) View() tea.View {
 	if a.width == 0 {
-		return ""
+		return altScreen("", nil)
 	}
 	if a.boardMode {
-		return a.boardView()
+		return altScreen(a.boardView())
 	}
 	leftW := min(maxList, a.width/3)
 	rightW := a.width - leftW
@@ -167,7 +169,7 @@ func (a app) View() string {
 	left := pane(a.list(leftW-2, innerH), leftW, bodyH)
 	right := pane(a.detail(rightW-2, innerH), rightW, bodyH)
 
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, right) + "\n" + a.errLine()
+	return altScreen(lipgloss.JoinHorizontal(lipgloss.Top, left, right)+"\n"+a.errLine(), nil)
 }
 
 // scroll moves the chat back (dir > 0, older messages) or forward (dir < 0)
@@ -228,8 +230,8 @@ func (a app) boardPos(cols []board.Column) (int, int) {
 }
 
 // boardView draws the top bar, the kanban row, the three panes, the error line
-// when there is one, and the key hints.
-func (a app) boardView() string {
+// when there is one, and the key hints. It also returns the agent pictures.
+func (a app) boardView() (string, []tea.Image) {
 	stacked := a.width < stackBelow
 	kanbanH := max(a.height/5, 5)
 	if stacked {
@@ -240,7 +242,10 @@ func (a app) boardView() string {
 		errH = 1
 	}
 	bodyH := max(a.height-kanbanH-2-errH, 6) // top bar and hints take two lines
-	parts := []string{a.topBar(), a.kanban(kanbanH), a.body(bodyH)}
+	top := 1 + kanbanH                       // the top bar is one line
+	kanban, kimgs := a.kanban(1, kanbanH)
+	body, bimgs := a.body(top, bodyH)
+	parts := []string{a.topBar(), kanban, body}
 	if a.err != nil {
 		parts = append(parts, a.errLine())
 	}
@@ -248,7 +253,7 @@ func (a app) boardView() string {
 	if a.chatFocus {
 		hints = hintsChat
 	}
-	return strings.Join(append(parts, clip(hints, a.width)), "\n")
+	return strings.Join(append(parts, clip(hints, a.width)), "\n"), append(kimgs, bimgs...)
 }
 
 // topBar is the counts of roster agents and tasks, the log links, the session
@@ -263,19 +268,21 @@ func (a app) topBar() string {
 
 // kanban draws one pane per lane, h lines tall. In a stacked layout (h == 1)
 // it is one line of lane counts.
-func (a app) kanban(h int) string {
+func (a app) kanban(y0, h int) (string, []tea.Image) {
 	cols := board.Columns(a.tasks)
 	if h == 1 {
 		parts := make([]string, 0, len(cols))
 		for _, col := range cols {
 			parts = append(parts, fmt.Sprintf("%s (%d)", laneLabel(col.Name), len(col.Tasks)))
 		}
-		return clip(strings.Join(parts, " · "), a.width)
+		return clip(strings.Join(parts, " · "), a.width), nil
 	}
 	selC, selR := a.boardPos(cols)
 
 	laneW := max(a.width/len(cols), 4)
 	panes := make([]string, 0, len(cols))
+	var imgs []tea.Image
+	x := 0
 	for c, col := range cols {
 		w := laneW
 		if c == len(cols)-1 {
@@ -286,33 +293,57 @@ func (a app) kanban(h int) string {
 			row = selR
 		}
 		header := boldStyle.Render(fmt.Sprintf("%s (%d)", laneLabel(col.Name), len(col.Tasks)))
-		rows := append([]string{header}, a.cards(col, row, w-2, h-3)...)
-		panes = append(panes, pane(rows, w, h))
+		cards, owners := a.cards(col, row, w-2, h-3)
+		panes = append(panes, pane(append([]string{header}, cards...), w, h))
+		slots := make([]avatarSlot, 0, len(owners))
+		for i, o := range owners {
+			slots = append(slots, avatarSlot{agent: o, x: 0, y: 1 + i, cols: miniAvatarCols, rows: miniAvatarRows})
+		}
+		imgs = append(imgs, placeAvatars(slots, x, y0, w, h)...)
+		x += w
 	}
-	return lipgloss.JoinHorizontal(lipgloss.Top, panes...)
+	return lipgloss.JoinHorizontal(lipgloss.Top, panes...), imgs
 }
 
-// body draws the agents, conversation and task panes in h lines: side by side,
-// or stacked when the terminal is narrow.
-func (a app) body(h int) string {
-	agentsH := 3*len(a.agents) + 2
+// body draws the agents, conversation and task panes in h lines, starting at
+// line top: side by side, or stacked when the terminal is narrow. It also
+// returns the agent and conversation pictures.
+func (a app) body(top, h int) (string, []tea.Image) {
+	agentW, agentsH := a.agentsPane(h)
+	agentSlots := make([]avatarSlot, 0, len(a.agents))
+	for k := range a.agents {
+		agentSlots = append(agentSlots, avatarSlot{agent: a.agents[k].Agent, y: 3 * k, cols: avatarCols, rows: avatarRows})
+	}
 	if a.width < stackBelow {
 		// The conversation keeps at least 10 lines; agents and task yield first.
-		agentsH = min(agentsH, h*4/10)
 		taskH := min(9, h/4)
 		chatH := h - agentsH - taskH
-		return lipgloss.JoinVertical(lipgloss.Left,
+		chat, chatSlots := a.chatPane(a.width, chatH)
+		out := lipgloss.JoinVertical(lipgloss.Left,
 			pane(a.agentRows(a.width-2, agentsH-2), a.width, agentsH),
-			a.chatPane(a.width, chatH),
+			chat,
 			pane(a.taskRows(a.width-2, taskH-2), a.width, taskH))
+		imgs := placeAvatars(agentSlots, 0, top, a.width, agentsH)
+		return out, append(imgs, placeAvatars(chatSlots, 0, top+agentsH, a.width, chatH)...)
 	}
-	leftW := min(agentsW, a.width/4)
 	rightW := min(taskW, a.width/3)
-	midW := a.width - leftW - rightW
-	return lipgloss.JoinHorizontal(lipgloss.Top,
-		pane(a.agentRows(leftW-2, h-2), leftW, h),
-		a.chatPane(midW, h),
+	midW := a.width - agentW - rightW
+	chat, chatSlots := a.chatPane(midW, h)
+	out := lipgloss.JoinHorizontal(lipgloss.Top,
+		pane(a.agentRows(agentW-2, agentsH-2), agentW, agentsH),
+		chat,
 		pane(a.taskRows(rightW-2, h-2), rightW, h))
+	imgs := placeAvatars(agentSlots, 0, top, agentW, agentsH)
+	return out, append(imgs, placeAvatars(chatSlots, agentW, top, midW, h)...)
+}
+
+// agentsPane is the width and height of the agents pane in a board body h lines
+// tall. Stacked, it takes its rows and at most 40% of the body.
+func (a app) agentsPane(h int) (int, int) {
+	if a.width < stackBelow {
+		return a.width, min(3*len(a.agents)+2, h*4/10)
+	}
+	return min(agentsW, a.width/3), h
 }
 
 // agentRows is one 3-line card per roster agent: avatar, name and role, the
@@ -324,17 +355,16 @@ func (a app) agentRows(w, room int) []string {
 		owner = a.tasks[a.sel].Owner
 	}
 	rows := make([]string, 0, 3*len(a.agents))
+	pad := strings.Repeat(" ", avatarCols+1) // the picture's cells, then a space
 	for _, l := range a.agents {
-		av := avatar(l.Agent)
 		head := boldStyle.Render(l.Agent) + " " + dimStyle.Render(members[l.Agent].role)
 		if l.Agent == owner {
 			head += " " + errStyle.Render("<-- SELECTED")
 		}
-		indent := strings.Repeat(" ", avatarCols+1)
 		rows = append(rows,
-			clip(av[0]+" "+head, w),
-			clip(av[1]+" "+badge(l.State), w),
-			clip(indent+"↳ Task: "+a.taskTitle(l.Agent), w))
+			clip(pad+head, w),
+			clip(pad+badge(l.State), w),
+			clip(pad+"↳ Task: "+a.taskTitle(l.Agent), w))
 	}
 	return fit(rows, room)
 }
@@ -380,14 +410,18 @@ func (a app) currentTask(agent string) *model.Task {
 // chatPane is the selected task's conversation in a bordered pane, w x h: the
 // title, the bubbles, and a disabled input line. The border is highlighted
 // while the chat has focus.
-func (a app) chatPane(w, h int) string {
+func (a app) chatPane(w, h int) (string, []avatarSlot) {
 	style := paneBorder
 	if a.chatFocus {
 		style = focusBorder
 	}
-	rows := append([]string{a.chatHeader(w - 2)}, a.chatRows(w-2, h-4)...)
+	bubbles, slots := a.chatRows(w-2, h-4)
+	rows := append([]string{a.chatHeader(w - 2)}, bubbles...)
+	for i := range slots {
+		slots[i].y++ // the header line
+	}
 	rows = append(rows, dimStyle.Render(clip("Send message to active group...", w-2)))
-	return paneWith(style, rows, w, h)
+	return paneWith(style, rows, w, h), slots
 }
 
 // chatHeader is the conversation title, "CONVERSATION: <owner> <-> team", and
@@ -404,44 +438,64 @@ func (a app) chatHeader(w int) string {
 	return clip(s, w)
 }
 
-// chatRows returns bubbles that fit in room lines, newest at the bottom. The
-// newest chatBack messages are left out.
-func (a app) chatRows(w, room int) []string {
+// chatRows returns bubbles that fit in room lines, newest at the bottom, and
+// the pictures of their senders. The newest chatBack messages are left out.
+func (a app) chatRows(w, room int) ([]string, []avatarSlot) {
 	room = max(room, 0)
 	if len(a.tasks) == 0 {
-		return []string{"no tasks yet"}
+		return []string{"no tasks yet"}, nil
 	}
 	t := a.tasks[a.sel]
 	if len(t.Conversation) == 0 {
-		return []string{"no messages"}
+		return []string{"no messages"}, nil
 	}
 	end := max(len(t.Conversation)-a.chatBack, 1)
 	bw := max(w*3/4, 16)
-	var blocks []string
+	type block struct {
+		text   string
+		lines  int
+		sender string
+		own    bool
+	}
+	var blocks []block
 	used := 0
 	for i := end - 1; i >= 0; i-- {
-		b := bubble(ownerOf(t), t.Conversation[i], w, bw)
+		r := t.Conversation[i]
+		sender, own := senderOf(ownerOf(t), r)
+		b := bubble(ownerOf(t), r, w, bw)
 		n := strings.Count(b, "\n") + 1
 		if used+n > room {
 			// A bubble taller than the pane shows its first lines, so the sender
 			// and time stay visible.
 			if len(blocks) == 0 && room > 0 {
-				blocks = append(blocks, strings.Join(strings.Split(b, "\n")[:room], "\n"))
+				text := strings.Join(strings.Split(b, "\n")[:room], "\n")
+				blocks = append(blocks, block{text, room, sender, own})
 				used = room
 			}
 			break
 		}
-		blocks = append(blocks, b)
+		blocks = append(blocks, block{b, n, sender, own})
 		used += n
 	}
 	rows := make([]string, 0, room)
 	for i := used; i < room; i++ {
 		rows = append(rows, "")
 	}
+	var slots []avatarSlot
+	y := len(rows)
 	for i := len(blocks) - 1; i >= 0; i-- {
-		rows = append(rows, blocks[i])
+		bl := blocks[i]
+		if _, ok := avatarPics[bl.sender]; ok {
+			x := 0
+			if bl.own {
+				x = w - miniAvatarCols
+			}
+			slots = append(slots, avatarSlot{agent: bl.sender, x: x, y: y, cols: miniAvatarCols, rows: miniAvatarRows})
+		}
+		rows = append(rows, bl.text)
+		y += bl.lines
 	}
-	return rows
+	return rows, slots
 }
 
 // bubble is one message: a sender and time line, then the text in a bordered
@@ -459,7 +513,17 @@ func bubble(owner string, r sessions.Record, w, bw int) string {
 	if own {
 		pos = lipgloss.Right
 	}
-	return lipgloss.PlaceHorizontal(w, pos, head) + "\n" +
+	headLine := lipgloss.PlaceHorizontal(w, pos, head)
+	if _, ok := avatarPics[sender]; ok {
+		// The head keeps clear of the sender's picture on its side of the line.
+		const side = miniAvatarCols + 1
+		if own {
+			headLine = lipgloss.PlaceHorizontal(w-side, lipgloss.Right, head) + strings.Repeat(" ", side)
+		} else {
+			headLine = strings.Repeat(" ", side) + lipgloss.PlaceHorizontal(w-side, lipgloss.Left, head)
+		}
+	}
+	return headLine + "\n" +
 		lipgloss.PlaceHorizontal(w, pos, bubbleBox(color).Width(bw-2).Render(body))
 }
 
@@ -542,11 +606,12 @@ func blockedNote(t *model.Task) string {
 	return ""
 }
 
-// cards returns the lane's task rows, windowed so the row sel (an index into
-// the lane, -1 for none) stays visible.
-func (a app) cards(col board.Column, sel, w, h int) []string {
+// cards returns the lane's task rows and their owners, windowed so the row sel
+// (an index into the lane, -1 for none) stays visible. Each row leaves room at
+// its left for the owner's picture.
+func (a app) cards(col board.Column, sel, w, h int) ([]string, []string) {
 	if h <= 0 {
-		return nil
+		return nil, nil
 	}
 	start := 0
 	if sel >= h {
@@ -554,15 +619,18 @@ func (a app) cards(col board.Column, sel, w, h int) []string {
 	}
 	end := min(start+h, len(col.Tasks))
 	rows := make([]string, 0, end-start)
+	owners := make([]string, 0, end-start)
+	pad := strings.Repeat(" ", miniAvatarCols+1) // the picture's cells, then a space
 	for i := start; i < end; i++ {
 		t := a.tasks[col.Tasks[i]]
-		row := clip(fmt.Sprintf("%s %s %s", t.ID, ownerOf(t), t.Title), w)
+		row := clip(fmt.Sprintf("%s %s %s", t.ID, ownerOf(t), t.Title), w-len(pad))
 		if i == sel {
 			row = selStyle.Render(row)
 		}
-		rows = append(rows, row)
+		rows = append(rows, pad+row)
+		owners = append(owners, t.Owner)
 	}
-	return rows
+	return rows, owners
 }
 
 // errLine is the status line: the last poll error, if any.
