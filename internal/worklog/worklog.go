@@ -16,6 +16,9 @@ const (
 	Started  = "started"
 	Done     = "done"
 	Blocked  = "blocked"
+
+	// HeartbeatEvent is the event name of an agent status line. It has no task.
+	HeartbeatEvent = "heartbeat"
 )
 
 type Event struct {
@@ -38,6 +41,15 @@ type wire struct {
 	Title   string `json:"title"`
 	Note    string `json:"note"`
 	Session string `json:"session"`
+	State   string `json:"state"`
+}
+
+// Heartbeat is an agent's self-reported state, from a heartbeat line.
+type Heartbeat struct {
+	Time  time.Time // zero if ts is missing or unparseable
+	Agent string
+	State string // working, waiting or idle
+	Note  string
 }
 
 // Parse decodes one log line. It returns false for lines that are not JSON,
@@ -70,7 +82,24 @@ func Parse(line []byte) (Event, bool) {
 	return ev, true
 }
 
-// Reader yields events appended to the log since the previous call.
+// ParseHeartbeat decodes one heartbeat line. It returns false for lines that
+// are not heartbeats, have no agent, or carry a state outside working, waiting
+// and idle.
+func ParseHeartbeat(line []byte) (Heartbeat, bool) {
+	var w wire
+	if err := json.Unmarshal(line, &w); err != nil || w.Event != HeartbeatEvent || w.Agent == "" {
+		return Heartbeat{}, false
+	}
+	switch w.State {
+	case "working", "waiting", "idle":
+	default:
+		return Heartbeat{}, false
+	}
+	ts, _ := time.Parse(time.RFC3339, w.TS)
+	return Heartbeat{Time: ts, Agent: w.Agent, State: w.State, Note: w.Note}, true
+}
+
+// Reader yields events and heartbeats appended to the log since the previous call.
 type Reader struct {
 	t *tail.Tailer
 }
@@ -85,17 +114,20 @@ func (r *Reader) Restarted() bool {
 	return r.t.Restarted()
 }
 
-// Next returns the valid events appended since the previous call.
-func (r *Reader) Next() ([]Event, error) {
+// Next returns the valid events and heartbeats appended since the previous call.
+func (r *Reader) Next() ([]Event, []Heartbeat, error) {
 	lines, err := r.t.Next()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var evs []Event
+	var beats []Heartbeat
 	for _, line := range lines {
 		if ev, ok := Parse(line); ok {
 			evs = append(evs, ev)
+		} else if hb, ok := ParseHeartbeat(line); ok {
+			beats = append(beats, hb)
 		}
 	}
-	return evs, nil
+	return evs, beats, nil
 }

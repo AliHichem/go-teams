@@ -1,8 +1,10 @@
 // Package tui shows the team state in two modes. The list view has the task
 // list on the left and the selected task's events and owner conversation on the
-// right. The board view has state lanes, with each agent's live status above
-// them. It polls the feed, so new log lines and transcript messages appear
-// without a restart.
+// right. The board view has a top bar, a kanban row of state lanes, and three
+// panes below: the agents roster, the selected task's conversation and the
+// selected task. Terminals narrower than stackBelow stack the three panes. It
+// polls the feed, so new log lines and transcript messages appear without a
+// restart.
 package tui
 
 import (
@@ -23,9 +25,10 @@ import (
 )
 
 const (
-	pollEvery = 500 * time.Millisecond
-	maxList   = 40  // left pane width cap, columns
-	previewB  = 512 // bytes of a message shown per conversation line
+	pollEvery  = 500 * time.Millisecond
+	maxList    = 40  // left pane width cap, columns
+	previewB   = 512 // bytes of a message shown per conversation line
+	stackBelow = 100 // board panes stack vertically narrower than this, columns
 )
 
 var (
@@ -62,7 +65,7 @@ type pollMsg struct {
 // is scheduled from Update when this result arrives.
 func poll(f *feed.Feed) tea.Msg {
 	tasks, err := f.Poll()
-	agents := status.Lines(time.Now(), f.Sessions())
+	agents := status.Lines(time.Now(), f.Sessions(), f.Heartbeats())
 	return pollMsg{tasks: tasks, agents: agents, err: err}
 }
 
@@ -128,8 +131,7 @@ func (a app) View() string {
 	left := pane(a.list(leftW-2, innerH), leftW, bodyH)
 	right := pane(a.detail(rightW-2, innerH), rightW, bodyH)
 
-	status := a.errLine()
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, right) + "\n" + status
+	return lipgloss.JoinHorizontal(lipgloss.Top, left, right) + "\n" + a.errLine()
 }
 
 // move shifts the selection. In the list view only rows move. On the board,
@@ -174,12 +176,33 @@ func (a app) boardPos(cols []board.Column) (int, int) {
 	return -1, -1
 }
 
-// boardView draws the agents line, the lanes, the selected task's detail and
-// the error line.
+// boardView draws the top bar, the kanban row, the three panes, the error line
+// when there is one, and the key hints.
 func (a app) boardView() string {
-	bodyH := max(a.height-2, 6) // agents line and error line
-	lanesH := bodyH / 2
-	detailH := bodyH - lanesH
+	kanbanH := max(a.height*3/10, 6)
+	bodyH := max(a.height-kanbanH-2, 6) // top bar and key hints
+	parts := []string{a.topBar(), a.kanban(kanbanH), a.body(bodyH)}
+	if a.err != nil {
+		bodyH--
+		parts[2] = a.body(bodyH)
+		parts = append(parts, a.errLine())
+	}
+	parts = append(parts, clip("tab list/board · arrows or hjkl move · q quit", a.width))
+	return strings.Join(parts, "\n")
+}
+
+// topBar is the team name, the task count of each lane and the work log path.
+func (a app) topBar() string {
+	cols := board.Columns(a.tasks)
+	parts := make([]string, 0, len(cols))
+	for _, col := range cols {
+		parts = append(parts, fmt.Sprintf("%s %d", strings.ToLower(laneLabel(col.Name)), len(col.Tasks)))
+	}
+	return clip(boldStyle.Render("go-teams")+"  "+strings.Join(parts, " · ")+"  "+a.feed.WorklogPath(), a.width)
+}
+
+// kanban draws one pane per lane, h lines tall.
+func (a app) kanban(h int) string {
 	cols := board.Columns(a.tasks)
 	selC, selR := a.boardPos(cols)
 
@@ -194,13 +217,113 @@ func (a app) boardView() string {
 		if c == selC {
 			row = selR
 		}
-		header := boldStyle.Render(fmt.Sprintf("%s (%d)", col.Name, len(col.Tasks)))
-		rows := append([]string{header}, a.cards(col, row, w-2, lanesH-3)...)
-		panes = append(panes, pane(rows, w, lanesH))
+		header := boldStyle.Render(fmt.Sprintf("%s (%d)", laneLabel(col.Name), len(col.Tasks)))
+		rows := append([]string{header}, a.cards(col, row, w-2, h-3)...)
+		panes = append(panes, pane(rows, w, h))
 	}
-	lanes := lipgloss.JoinHorizontal(lipgloss.Top, panes...)
-	detail := pane(a.detail(a.width-2, detailH-2), a.width, detailH)
-	return strings.Join([]string{a.agentsLine(), lanes, detail, a.errLine()}, "\n")
+	return lipgloss.JoinHorizontal(lipgloss.Top, panes...)
+}
+
+// body draws the agents, conversation and task panes in h lines: side by side,
+// or stacked when the terminal is narrow.
+func (a app) body(h int) string {
+	if a.width < stackBelow {
+		agentsH := 2*len(model.Roster) + 2
+		taskH := 9
+		convoH := max(h-agentsH-taskH, 4)
+		return lipgloss.JoinVertical(lipgloss.Left,
+			pane(a.agentRows(a.width-2), a.width, agentsH),
+			pane(a.conversationRows(a.width-2, convoH-2), a.width, convoH),
+			pane(a.taskRows(a.width-2), a.width, taskH))
+	}
+	leftW := max(a.width/4, 24)
+	rightW := max(a.width/3, 30)
+	midW := a.width - leftW - rightW
+	return lipgloss.JoinHorizontal(lipgloss.Top,
+		pane(a.agentRows(leftW-2), leftW, h),
+		pane(a.conversationRows(midW-2, h-2), midW, h),
+		pane(a.taskRows(rightW-2), rightW, h))
+}
+
+// agentRows lists each roster agent's state badge and current task.
+func (a app) agentRows(w int) []string {
+	rows := make([]string, 0, 2*len(a.agents))
+	for _, l := range a.agents {
+		rows = append(rows, clip(boldStyle.Render(l.Agent)+"  "+badge(l.State), w))
+		task := "  no task"
+		if t := a.currentTask(l.Agent); t != nil {
+			task = "  " + t.ID + " " + t.Title
+		}
+		rows = append(rows, clip(task, w))
+	}
+	return rows
+}
+
+// currentTask returns the agent's most recently touched task that is not done,
+// or nil.
+func (a app) currentTask(agent string) *model.Task {
+	var cur *model.Task
+	var curT time.Time
+	for _, t := range a.tasks {
+		if t.Owner != agent || t.State == worklog.Done || len(t.Events) == 0 {
+			continue
+		}
+		last := t.Events[len(t.Events)-1].Time
+		if cur == nil || !last.Before(curT) {
+			cur, curT = t, last
+		}
+	}
+	return cur
+}
+
+// conversationRows is the selected task's owner and its newest transcript
+// messages, at most room lines.
+func (a app) conversationRows(w, room int) []string {
+	if len(a.tasks) == 0 {
+		return []string{"no tasks yet"}
+	}
+	t := a.tasks[a.sel]
+	rows := []string{boldStyle.Render("CONVERSATION"), clip(t.ID+"  owner "+ownerOf(t), w)}
+	if len(t.Conversation) == 0 {
+		return append(rows, "no messages")
+	}
+	return append(rows, tailConvo(t.Conversation, w, room-len(rows))...)
+}
+
+// taskRows is the selected task's title, owner, state, timestamps and, when
+// blocked, the note of its latest blocked event.
+func (a app) taskRows(w int) []string {
+	if len(a.tasks) == 0 {
+		return []string{"no tasks yet"}
+	}
+	t := a.tasks[a.sel]
+	rows := []string{boldStyle.Render(t.ID + "  " + t.Title), "owner " + ownerOf(t), "state " + stateLabel(t.State)}
+	if n := len(t.Events); n > 0 {
+		rows = append(rows, "first event "+stamp(t.Events[0].Time), "latest event "+stamp(t.Events[n-1].Time))
+	}
+	if t.State == worklog.Blocked {
+		if note := blockedNote(t); note != "" {
+			rows = append(rows, "blocked: "+note)
+		}
+	}
+	for i := range rows {
+		rows[i] = clip(rows[i], w)
+	}
+	return rows
+}
+
+// blockedNote is the note of the task's latest blocked event, or "".
+func blockedNote(t *model.Task) string {
+	for i := len(t.Events) - 1; i >= 0; i-- {
+		if t.Events[i].Event == worklog.Blocked {
+			return t.Events[i].Note
+		}
+	}
+	return ""
+}
+
+func badge(s status.State) string {
+	return "[" + string(s) + "]"
 }
 
 // cards returns the lane's task rows, windowed so the row sel (an index into
@@ -224,18 +347,6 @@ func (a app) cards(col board.Column, sel, w, h int) []string {
 		rows = append(rows, row)
 	}
 	return rows
-}
-
-// agentsLine lists each owner's live state, or says there are none.
-func (a app) agentsLine() string {
-	if len(a.agents) == 0 {
-		return "agents: none"
-	}
-	parts := make([]string, 0, len(a.agents))
-	for _, l := range a.agents {
-		parts = append(parts, l.Agent+" "+string(l.State))
-	}
-	return clip("agents: "+strings.Join(parts, " · "), a.width)
 }
 
 // errLine is the status line: the last poll error, if any.
@@ -293,20 +404,23 @@ func (a app) detail(w, h int) []string {
 	add("")
 	add(boldStyle.Render(fmt.Sprintf("conversation (%d)", len(t.Conversation))))
 
-	// Format from the newest message back until the screen is full.
-	room := max(h-len(lines), 0)
-	var tail []string
-	for i := len(t.Conversation) - 1; i >= 0 && len(tail) < room; i-- {
-		tail = append(tail, convoLine(t.Conversation[i], w))
-	}
-	for i, j := 0, len(tail)-1; i < j; i, j = i+1, j-1 {
-		tail[i], tail[j] = tail[j], tail[i]
-	}
-	lines = append(lines, tail...)
+	lines = append(lines, tailConvo(t.Conversation, w, max(h-len(lines), 0))...)
 	if len(lines) > h {
 		lines = lines[len(lines)-h:]
 	}
 	return lines
+}
+
+// tailConvo returns the newest messages that fit in room lines, oldest first.
+func tailConvo(recs []sessions.Record, w, room int) []string {
+	var tail []string
+	for i := len(recs) - 1; i >= 0 && len(tail) < room; i-- {
+		tail = append(tail, convoLine(recs[i], w))
+	}
+	for i, j := 0, len(tail)-1; i < j; i, j = i+1, j-1 {
+		tail[i], tail[j] = tail[j], tail[i]
+	}
+	return tail
 }
 
 func ownerOf(t *model.Task) string {
@@ -323,6 +437,21 @@ func convoLine(r sessions.Record, w int) string {
 // pane draws rows inside a border of total size w x h.
 func pane(rows []string, w, h int) string {
 	return paneBorder.Width(w - 2).Height(h - 2).Render(strings.Join(rows, "\n"))
+}
+
+// laneLabel is the kanban header of a lane.
+func laneLabel(lane string) string {
+	switch lane {
+	case worklog.Assigned:
+		return "Assigned"
+	case worklog.Started:
+		return "In progress"
+	case worklog.Blocked:
+		return "Blocked"
+	case worklog.Done:
+		return "Done"
+	}
+	return lane
 }
 
 func stateLabel(state string) string {

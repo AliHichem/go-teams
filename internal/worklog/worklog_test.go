@@ -5,7 +5,7 @@ import (
 )
 
 func TestReaderFixture(t *testing.T) {
-	evs, err := NewReader("testdata/worklog.jsonl").Next()
+	evs, _, err := NewReader("testdata/worklog.jsonl").Next()
 	if err != nil {
 		t.Fatal(err)
 	}

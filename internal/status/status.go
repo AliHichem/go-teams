@@ -6,6 +6,7 @@ import (
 
 	"go-teams/internal/model"
 	"go-teams/internal/sessions"
+	"go-teams/internal/worklog"
 )
 
 // StaleAfter is how long a transcript may go unwritten before its agent counts
@@ -45,13 +46,16 @@ func Classify(last sessions.Turn, mod, now time.Time) State {
 	return Idle
 }
 
-// Lines returns every roster agent's state, in roster order, from the newest
-// transcript of its worktree. An agent with no transcript is idle.
-func Lines(now time.Time, sess []sessions.Session) []Line {
+// Lines returns every roster agent's state, in roster order. A heartbeat no
+// older than StaleAfter wins; otherwise the newest transcript of the agent's
+// roster dir decides. An agent with neither is idle.
+func Lines(now time.Time, sess []sessions.Session, beats map[string]worklog.Heartbeat) []Line {
 	lines := make([]Line, 0, len(model.Roster))
 	for _, m := range model.Roster {
 		st := Idle
-		if s := model.Newest(sess, m.Dir); s != nil {
+		if hb, ok := beats[m.Agent]; ok && now.Sub(hb.Time) <= StaleAfter {
+			st = State(hb.State)
+		} else if s := model.Newest(sess, m.Dir); s != nil {
 			st = Classify(s.Last, s.Modified, now)
 		}
 		lines = append(lines, Line{Agent: m.Agent, State: st})

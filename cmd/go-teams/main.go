@@ -52,7 +52,7 @@ func main() {
 }
 
 func run(w io.Writer, worklogPath, sessionsRoot string, tailN int) error {
-	events, err := worklog.NewReader(worklogPath).Next()
+	events, _, err := worklog.NewReader(worklogPath).Next()
 	if err != nil {
 		return err
 	}

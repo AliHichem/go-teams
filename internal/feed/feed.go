@@ -10,9 +10,11 @@ import (
 
 // Feed is not safe for concurrent use; poll from one goroutine at a time.
 type Feed struct {
+	path   string
 	wl     *worklog.Reader
 	root   string
 	events []worklog.Event
+	beats  map[string]worklog.Heartbeat // latest heartbeat per agent
 	trs    map[string]*transcript
 	sess   []sessions.Session // transcripts seen by the last Poll
 }
@@ -24,10 +26,22 @@ type transcript struct {
 
 func New(worklogPath, sessionsRoot string) *Feed {
 	return &Feed{
-		wl:   worklog.NewReader(worklogPath),
-		root: sessionsRoot,
-		trs:  make(map[string]*transcript),
+		path:  worklogPath,
+		wl:    worklog.NewReader(worklogPath),
+		root:  sessionsRoot,
+		beats: make(map[string]worklog.Heartbeat),
+		trs:   make(map[string]*transcript),
 	}
+}
+
+// WorklogPath is the work log file the feed reads.
+func (f *Feed) WorklogPath() string {
+	return f.path
+}
+
+// Heartbeats returns the latest heartbeat of each agent seen by the feed.
+func (f *Feed) Heartbeats() map[string]worklog.Heartbeat {
+	return f.beats
 }
 
 // Poll reads what was appended since the previous call and folds everything
@@ -41,12 +55,16 @@ func (f *Feed) Poll() ([]*model.Task, error) {
 		}
 	}
 
-	evs, err := f.wl.Next()
+	evs, beats, err := f.wl.Next()
 	keep(err)
 	if f.wl.Restarted() {
 		f.events = nil
+		clear(f.beats)
 	}
 	f.events = append(f.events, evs...)
+	for _, hb := range beats {
+		f.beats[hb.Agent] = hb
+	}
 
 	paths, err := sessions.Discover(f.root)
 	keep(err)

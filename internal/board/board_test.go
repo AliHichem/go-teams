@@ -9,7 +9,7 @@ import (
 )
 
 func TestColumnsByLatestEvent(t *testing.T) {
-	evs, err := worklog.NewReader("testdata/worklog.jsonl").Next()
+	evs, _, err := worklog.NewReader("testdata/worklog.jsonl").Next()
 	if err != nil {
 		t.Fatal(err)
 	}

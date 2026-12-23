@@ -7,6 +7,7 @@ import (
 
 	"go-teams/internal/model"
 	"go-teams/internal/sessions"
+	"go-teams/internal/worklog"
 )
 
 var now = time.Date(2026, 12, 23, 10, 30, 0, 0, time.UTC)
@@ -52,7 +53,7 @@ func TestLinesRosterOrderNewestTranscript(t *testing.T) {
 		{Path: "new", Cwd: "/app/ai-playground/lili", Started: now.Add(-time.Hour), Modified: now, Last: sessions.Turn{Role: "assistant"}},
 		{Path: "jon", Cwd: "/app/ai-playground/jon", Started: now, Modified: now, Last: sessions.Turn{Role: "toolResult"}},
 	}
-	got := Lines(now, sess)
+	got := Lines(now, sess, nil)
 	want := []Line{{"pm", Idle}, {"jon", Working}, {"lili", Waiting}, {"david", Idle}}
 	if len(got) != len(want) {
 		t.Fatalf("got %d lines, want %d", len(got), len(want))
@@ -68,7 +69,7 @@ func TestLinesPMUsesMveekDir(t *testing.T) {
 	sess := []sessions.Session{
 		{Path: "pm", Cwd: "/app/mveek", Started: now, Modified: now, Last: sessions.Turn{Role: "assistant", ToolCalls: true}},
 	}
-	got := Lines(now, sess)
+	got := Lines(now, sess, nil)
 	if got[0] != (Line{"pm", Working}) {
 		t.Errorf("pm line = %+v, want pm working from /app/mveek", got[0])
 	}
@@ -79,7 +80,7 @@ func TestLinesOmitsOwnersOutsideRoster(t *testing.T) {
 		{Path: "kilo", Cwd: "/app/ai-playground/kilo", Started: now, Modified: now, Last: sessions.Turn{Role: "user"}},
 		{Path: "omp", Cwd: "/app/ai-playground/omp", Started: now, Modified: now, Last: sessions.Turn{Role: "user"}},
 	}
-	got := Lines(now, sess)
+	got := Lines(now, sess, nil)
 	if len(got) != len(model.Roster) {
 		t.Fatalf("got %d lines, want the %d roster agents", len(got), len(model.Roster))
 	}
@@ -90,5 +91,23 @@ func TestLinesOmitsOwnersOutsideRoster(t *testing.T) {
 		if got[i].State != Idle {
 			t.Errorf("%s = %s, want idle: no transcript in its dir", m.Agent, got[i].State)
 		}
+	}
+}
+
+func TestLinesHeartbeatPrecedence(t *testing.T) {
+	sess := []sessions.Session{
+		{Path: "pm", Cwd: "/app/mveek", Started: now, Modified: now, Last: sessions.Turn{Role: "user"}},
+	}
+	fresh := map[string]worklog.Heartbeat{
+		"pm": {Time: now.Add(-time.Minute), Agent: "pm", State: "waiting"},
+	}
+	if got := Lines(now, sess, fresh)[0]; got != (Line{"pm", Waiting}) {
+		t.Errorf("fresh heartbeat: pm = %+v, want its waiting state over the transcript's working", got)
+	}
+	stale := map[string]worklog.Heartbeat{
+		"pm": {Time: now.Add(-StaleAfter - time.Second), Agent: "pm", State: "waiting"},
+	}
+	if got := Lines(now, sess, stale)[0]; got != (Line{"pm", Working}) {
+		t.Errorf("stale heartbeat: pm = %+v, want the transcript's working", got)
 	}
 }
