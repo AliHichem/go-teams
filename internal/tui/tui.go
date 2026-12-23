@@ -9,6 +9,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -43,8 +44,6 @@ var (
 	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	paneBorder  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder())
 	focusBorder = paneBorder.BorderForeground(lipgloss.Color("6"))
-	ownBubble   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("2")).Padding(0, 1)
-	otherBubble = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
 )
 
 // members is the display role and avatar colour of each roster agent. Agents not
@@ -58,6 +57,12 @@ var members = map[string]struct{ role, color string }{
 
 // Run shows the feed until the user quits. The board is the starting view.
 func Run(f *feed.Feed) error {
+	if kittyOn {
+		if err := transmitAvatars(os.Stdout); err != nil {
+			return err
+		}
+		defer clearAvatars(os.Stdout)
+	}
 	_, err := tea.NewProgram(app{feed: f, boardMode: true}, tea.WithAltScreen()).Run()
 	return err
 }
@@ -319,11 +324,16 @@ func (a app) agentRows(w, room int) []string {
 	}
 	rows := make([]string, 0, 3*len(a.agents))
 	for _, l := range a.agents {
-		head := avatar(l.Agent) + " " + boldStyle.Render(l.Agent) + " " + dimStyle.Render(members[l.Agent].role)
+		av := avatar(l.Agent)
+		head := boldStyle.Render(l.Agent) + " " + dimStyle.Render(members[l.Agent].role)
 		if l.Agent == owner {
 			head += " " + errStyle.Render("<-- SELECTED")
 		}
-		rows = append(rows, clip(head, w), "  "+badge(l.State), clip("  ↳ Task: "+a.taskTitle(l.Agent), w))
+		indent := strings.Repeat(" ", avatarCols+1)
+		rows = append(rows,
+			clip(av[0]+" "+head, w),
+			clip(av[1]+" "+badge(l.State), w),
+			clip(indent+"↳ Task: "+a.taskTitle(l.Agent), w))
 	}
 	return fit(rows, room)
 }
@@ -334,19 +344,6 @@ func (a app) taskTitle(agent string) string {
 		return t.Title
 	}
 	return "no task"
-}
-
-// avatar is the agent's two-letter initials on its colour.
-func avatar(agent string) string {
-	initials := strings.ToUpper(agent)
-	if utf8.RuneCountInString(initials) > 2 {
-		initials = string([]rune(initials)[:2])
-	}
-	color := members[agent].color
-	if color == "" {
-		color = "7"
-	}
-	return lipgloss.NewStyle().Background(lipgloss.Color(color)).Foreground(lipgloss.Color("0")).Bold(true).Render(" " + initials + " ")
 }
 
 // badge is the agent's state in capitals, "[* WORKING]" style: green when
@@ -451,19 +448,32 @@ func (a app) chatRows(w, room int) []string {
 // box is bw columns wide, in a w-wide row.
 func bubble(owner string, r sessions.Record, w, bw int) string {
 	sender, own := senderOf(owner, r)
-	head := boldStyle.Render(sender) + "  " + dimStyle.Render(stamp(r.Time))
+	color := senderColor(sender)
+	head := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(color)).Render(sender) + "  " + dimStyle.Render(stamp(r.Time))
 	body := oneLine(preview(r.Text), 0)
 	if body == "" {
 		body = dimStyle.Render("(no text)")
 	}
-	style := otherBubble
 	pos := lipgloss.Left
 	if own {
-		style = ownBubble
 		pos = lipgloss.Right
 	}
 	return lipgloss.PlaceHorizontal(w, pos, head) + "\n" +
-		lipgloss.PlaceHorizontal(w, pos, style.Width(bw-2).Render(body))
+		lipgloss.PlaceHorizontal(w, pos, bubbleBox(color).Width(bw-2).Render(body))
+}
+
+// senderColor is the colour of a sender's name and bubble border: the member's
+// colour, or grey for anyone not on the roster.
+func senderColor(sender string) string {
+	if c := members[sender].color; c != "" {
+		return c
+	}
+	return "8"
+}
+
+// bubbleBox is the bordered box of a message in colour c.
+func bubbleBox(c string) lipgloss.Style {
+	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(c)).Padding(0, 1)
 }
 
 // senderOf names the sender of a transcript record and reports whether it is

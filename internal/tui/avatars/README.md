@@ -1,0 +1,1 @@
+DiceBear "critters" style, version 11.x, seeds pm, jon, lili, david, 128px PNG. Generated from https://api.dicebear.com/11.x/critters/svg?seed=<seed>&size=128 and rasterized with rsvg-convert. Not fetched at runtime.
