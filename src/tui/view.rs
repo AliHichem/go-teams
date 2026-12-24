@@ -1,13 +1,13 @@
 //! Rendering for the two views. The board view is the default: a top bar, the
-//! agents pane (each agent a selectable card, the selected one with a green
-//! thick rounded border), the selected session's conversation as chat, and the
-//! selected session's details. The list view has the session list on the left
-//! and the selected session's details and conversation on the right.
+//! agents pane (each agent a selectable card, the selected one marked by a
+//! thick green bar on its left), the selected session's conversation as
+//! chat, and the selected session's details. The list view has the session
+//! list on the left and the selected session's details and conversation on
+//! the right.
 
 use chrono::Local;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::Frame;
@@ -28,20 +28,8 @@ use crate::status::State;
 const NAME_COLOURS: [u8; 12] = [2, 3, 4, 5, 6, 1, 9, 10, 11, 12, 13, 14];
 
 /// Height of one agent card in the agents pane: four content rows (name,
-/// dir, state badge, newest message) inside a rounded border.
+/// cwd, state badge, newest message) between blank padding rows.
 const CARD_H: i32 = 6;
-
-/// The selected agent card's border: rounded corners with heavy strokes.
-const THICK_ROUNDED: border::Set = border::Set {
-    top_left: "╭",
-    top_right: "╮",
-    bottom_left: "╰",
-    bottom_right: "╯",
-    vertical_left: "┃",
-    vertical_right: "┃",
-    horizontal_top: "━",
-    horizontal_bottom: "━",
-};
 
 /// Renders the app's current view into `frame` and returns the avatar
 /// placements of the frame.
@@ -159,11 +147,11 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
     agent_cards(app, frame, inner)
 }
 
-/// One card per session inside the agents pane's inner area: avatar and name,
-/// the state badge, and the newest message. Only the selected card is
-/// bordered, with a green thick rounded border around everything; the other
-/// cards keep the same inset geometry but draw no border. Cards are windowed
-/// so the selected one stays visible.
+/// One card per session inside the agents pane's inner area: avatar and
+/// name, cwd, the state badge, and the newest message. No card is bordered;
+/// the selected card alone carries a short thick green bar on its left,
+/// spanning its content rows. Cards are windowed so the selected one stays
+/// visible.
 fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
     if area.is_empty() {
         return Vec::new();
@@ -191,15 +179,31 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
         let ag = &app.agents[i];
         let selected = i == app.sel;
         let card = rect(area.x as i32, y, card_w, CARD_H);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_set(THICK_ROUNDED)
-            .border_style(app.styles.card_border());
-        // The inset is the card's content area either way, so avatar and text
-        // keep their positions when the selection (and its border) moves.
-        let inner = block.inner(card);
+        // Content inset by one cell on every side for every card alike, so
+        // avatar and text keep their positions when the selection moves.
+        let inner = rect(
+            card.x as i32 + 1,
+            card.y as i32 + 1,
+            (card_w - 2).max(0),
+            CARD_H - 2,
+        );
         if selected {
-            frame.render_widget(block, card);
+            // The selection mark: a thick bar on the left, only as tall as
+            // the card's content rows, capped with rounded corners.
+            let last_row = inner.y + inner.height - 1;
+            for row in inner.y..inner.y + inner.height {
+                let symbol = if row == inner.y {
+                    "╭"
+                } else if row == last_row {
+                    "╰"
+                } else {
+                    "█"
+                };
+                if let Some(cell) = frame.buffer_mut().cell_mut((card.x, row)) {
+                    cell.set_symbol(symbol);
+                    cell.set_style(app.styles.selection_bar());
+                }
+            }
         }
         if inner.width == 0 {
             continue;
@@ -254,9 +258,16 @@ fn last_text(ag: &Agent) -> String {
     }
 }
 
-/// The session's state in capitals, "[* WORKING]" style.
+/// The session's state with an icon, "[● WORKING]" style: filled circle
+/// when working, diamond when waiting, hollow circle when idle. Plain
+/// geometric glyphs, present in common terminal fonts.
 fn badge(s: State) -> String {
-    format!("[* {}]", s.as_str().to_uppercase())
+    let icon = match s {
+        State::Working => "●",
+        State::Waiting => "◆",
+        State::Idle => "○",
+    };
+    format!("[{icon} {}]", s.as_str().to_uppercase())
 }
 
 /// Green when working, amber when waiting, grey otherwise.

@@ -1,6 +1,6 @@
 //! Shows the running omp sessions in two modes. The board view is the default:
 //! a top bar, then three panes: the selectable agents list (each session a
-//! card, the selected one with a green thick rounded border), the selected
+//! card, the selected one with a thick green bar on its left), the selected
 //! session's conversation as chat, and the selected session's details. The
 //! list view has the session list on the left and the selected session's
 //! details and conversation on the right. Tab switches between them. Terminals
@@ -113,8 +113,8 @@ impl Styles {
         self.fg(6)
     }
 
-    /// Border of the selected agent card: green and heavy.
-    pub(super) fn card_border(self) -> Style {
+    /// Selection bar of the selected agent card: green and heavy.
+    pub(super) fn selection_bar(self) -> Style {
         if !self.colour {
             return Style::default();
         }
@@ -404,15 +404,18 @@ mod tests {
     }
 
     /// The index of the first agent-card line containing `sub`. Card lines start
-    /// with the agents pane border and then the card border (`┃` selected) or
-    /// its blank inset margin (unselected, borderless), unlike the chat and
-    /// session panes whose text starts right after their border.
+    /// with the agents pane border and then the selection bar (`╭` selected)
+    /// or its blank inset margin (unselected), unlike the chat and session
+    /// panes whose text starts right after their border.
     fn card_line_of(lines: &[String], sub: &str) -> Option<usize> {
         lines.iter().position(|l| {
             let mut it = l.chars();
             it.next() == Some('│')
-                && matches!(it.next(), Some('┃') | Some(' '))
-                && l.contains(sub)
+                && matches!(it.next(), Some('╭') | Some(' '))
+                // Only the agents-pane segment of the line (the first 48
+                // cells at the 120-wide test size), not the chat/session
+                // text sharing the row.
+                && l.chars().take(48).collect::<String>().contains(sub)
         })
     }
 
@@ -465,7 +468,7 @@ mod tests {
             "no cwd under title: {:?}",
             lines[row + 1]
         );
-        assert!(lines[row + 2].contains("[* WAITING]"), "badge not third: {:?}", lines[row + 2]);
+        assert!(lines[row + 2].contains("[◆ WAITING]"), "badge not third: {:?}", lines[row + 2]);
         // Untitled session (name == dir): same full cwd under the dir name.
         app.agents[0].name = "mveek".into();
         let lines = render(&mut app, 120, 40);
@@ -559,22 +562,31 @@ mod tests {
     }
 
     #[test]
-    fn selected_agent_card_has_green_thick_rounded_border() {
+    fn selected_agent_has_a_thick_left_bar_and_no_border() {
         let mut app = board_app();
         let buf = render_buffer(&mut app, 120, 40);
-        // Card 0 sits inside the agents pane (inner starts at col 1, row 2).
-        let tl = buf.cell((1, 2)).unwrap();
-        assert_eq!(tl.symbol(), "╭");
-        assert_eq!(tl.style().fg, Some(Color::Green));
-        assert!(tl.style().add_modifier.contains(Modifier::BOLD));
-        assert_eq!(buf.cell((2, 2)).unwrap().symbol(), "━");
-        assert_eq!(buf.cell((1, 3)).unwrap().symbol(), "┃");
-        // The next card, 6 rows down, has no border at all: the cells where
-        // its top edge and left stroke would be are blank.
+        // Card 0 sits inside the agents pane (inner starts at col 1, row 2):
+        // no top edge, nothing above or below the bar.
+        assert_eq!(buf.cell((1, 2)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((2, 2)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((1, 7)).unwrap().symbol(), " ");
+        // The bar itself: rounded caps (╭/╰) around full blocks on the
+        // left column over the four content rows, green and bold.
+        for (row, want) in [(3u16, "╭"), (4, "█"), (5, "█"), (6, "╰")] {
+            let cell = buf.cell((1, row)).unwrap();
+            assert_eq!(cell.symbol(), want, "row {row}");
+            assert_eq!(cell.style().fg, Some(Color::Green), "row {row}");
+            assert!(cell.style().add_modifier.contains(Modifier::BOLD), "row {row}");
+        }
+        // The next card, 6 rows down, has no mark at all.
         assert_eq!(buf.cell((1, 8)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((2, 8)).unwrap().symbol(), " ");
         assert_eq!(buf.cell((1, 9)).unwrap().symbol(), " ");
         assert_eq!(buf.cell((1, 13)).unwrap().symbol(), " ");
+        // Status icons ride in the badges.
+        let lines = render(&mut app, 120, 40);
+        assert!(lines.iter().any(|l| l.contains("[● WORKING]")), "no working icon");
+        assert!(lines.iter().any(|l| l.contains("[◆ WAITING]")), "no waiting icon");
+        assert!(lines.iter().any(|l| l.contains("[○ IDLE]")), "no idle icon");
     }
 
     #[test]
