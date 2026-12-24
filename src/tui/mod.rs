@@ -117,11 +117,15 @@ impl Styles {
 /// Shows the feed until the user quits. The board is the starting view.
 pub fn run(feed: Feed) -> io::Result<()> {
     let pics = avatar::load();
+    let mut terminal = ratatui::try_init()?;
     let mut app = App::new(feed, pics);
+    if !app.kitty {
+        // Raw mode is on, so the terminal's reply is neither echoed nor line
+        // buffered. Without Kitty the pictures fall back to half blocks.
+        app.kitty = kitty::detect();
+    }
     let mut kitty = kitty::Writer::new(app.kitty);
     app.refresh();
-
-    let mut terminal = ratatui::try_init()?;
     let res = run_loop(&mut terminal, &mut app, &mut kitty);
     kitty.clear();
     ratatui::restore();

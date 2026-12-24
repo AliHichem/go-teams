@@ -13,7 +13,7 @@ LANES | src/board.rs
 TUI | src/tui/mod.rs package doc (state, keys, poll loop, run) ; then src/tui/view.rs for layout and drawing
 TEXT | src/tui/text.rs (clip, one_line, preview, stamp, wrap, fnv1a)
 AVATARS | src/tui/avatars/README.md ; placement in src/tui/avatar.rs
-KITTY | src/tui/kitty.rs (detection, upload, placement, cleanup)
+KITTY | src/tui/kitty.rs (env detection, runtime Kitty query, upload, placement, cleanup)
 DECISIONS | .agent/context/RUST.md (stack, layout parity, Kitty placement, fallbacks, colour policy)
 TESTS | src/**/*.rs `#[cfg(test)]` modules: tail, status, discover, board, text, kitty, tui
 ARCHIVE | archive/go/ (original Go module: cmd/, internal/, go.mod, go.sum; not built by default)

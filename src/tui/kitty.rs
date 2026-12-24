@@ -1,7 +1,8 @@
-//! Kitty graphics protocol output: uploads each avatar once and places it at
-//! the cells the view reserved. Used when the host is kitty or Ghostty.
+//! Kitty graphics protocol output: detects support, uploads each avatar once
+//! and places it at the cells the view reserved.
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 
@@ -11,15 +12,139 @@ use super::avatar::{Avatar, Placement};
 /// Every chunk but the last is a multiple of 4 characters (3072 bytes).
 pub const CHUNK: usize = 4096;
 
-/// Reports whether the Kitty graphics protocol is used. GO_TEAMS_IMAGES=kitty
-/// forces it; use it only as a last resort. Otherwise Kitty is used when the
-/// host is kitty or Ghostty, told by TERM, TERM_PROGRAM, LC_TERMINAL, or the
-/// window variables kitty and Ghostty set in every shell (KITTY_WINDOW_ID,
-/// GHOSTTY_RESOURCES_DIR). The window variables survive a TERM override, as in
-/// ssh sessions. Inside tmux or GNU screen the outer terminal isn't the one we
-/// talk to, so detection stays automatic.
+/// The image ID the Kitty graphics query uses. The reply carries it, so it
+/// tells our reply apart from others.
+pub const QUERY_ID: u32 = 7577;
+
+/// The Kitty graphics query: a no-op 1x1 RGB transmission with QUERY_ID.
+const QUERY: &str = "\x1b_Gf=24,i=7577,s=1,v=1,a=q;AAAA\x1b\\";
+
+/// How long to wait for the terminal's answers before falling back.
+pub const QUERY_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Reports whether the environment names the Kitty graphics protocol.
+/// GO_TEAMS_IMAGES=kitty forces it; use it only as a last resort. Otherwise
+/// Kitty is used when the host is kitty or Ghostty, told by TERM, TERM_PROGRAM,
+/// LC_TERMINAL, or the window variables kitty and Ghostty set in every shell
+/// (KITTY_WINDOW_ID, GHOSTTY_RESOURCES_DIR). The window variables survive a
+/// TERM override, as in ssh sessions. Inside tmux or GNU screen the outer
+/// terminal isn't the one we talk to, so environment detection stays automatic.
 pub fn use_kitty() -> bool {
     kitty_enabled(|k| std::env::var(k).ok())
+}
+
+/// Reports whether the terminal draws Kitty graphics. Environment variables
+/// decide when they name kitty or Ghostty; otherwise the terminal is asked
+/// with a Kitty graphics query, wrapped for tmux passthrough inside tmux.
+/// Requires raw mode on stdin, so call it after the terminal is initialized.
+pub fn detect() -> bool {
+    if use_kitty() {
+        return true;
+    }
+    // GNU screen is not queried, as in Bubble Tea: the outer terminal is not the
+    // one we talk to.
+    if std::env::var("STY").is_ok_and(|v| !v.is_empty()) {
+        return false;
+    }
+    let tmux = std::env::var("TMUX").is_ok_and(|v| !v.is_empty());
+    query(tmux, QUERY_TIMEOUT)
+}
+
+/// Sends the Kitty graphics query and waits for the terminal's reply, up to
+/// `timeout`. Returns whether the terminal answered OK. Terminals without
+/// Kitty graphics never reply, so they wait the whole timeout.
+pub fn query(tmux: bool, timeout: Duration) -> bool {
+    let seq = if tmux {
+        tmux_passthrough(QUERY)
+    } else {
+        QUERY.to_string()
+    };
+    let mut out = io::stdout().lock();
+    if out.write_all(seq.as_bytes()).is_err() || out.flush().is_err() {
+        return false;
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut stdin = io::stdin();
+    while Instant::now() < deadline {
+        let ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(i32::MAX as u128) as i32;
+        if !stdin_readable(ms.max(1)) {
+            break;
+        }
+        let mut chunk = [0u8; 256];
+        match stdin.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(ok) = kitty_answer(&buf) {
+                    return ok;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    kitty_answer(&buf) == Some(true)
+}
+
+/// Parses the terminal's Kitty graphics query reply from `buf`: `Some(true)`
+/// for an OK reply carrying QUERY_ID, `Some(false)` for an error reply
+/// carrying it, and `None` when no reply has arrived yet.
+pub fn kitty_answer(buf: &[u8]) -> Option<bool> {
+    let mut i = 0;
+    while i + 3 < buf.len() {
+        if buf[i] == 0x1b && buf[i + 1] == b'_' && buf[i + 2] == b'G' {
+            let rest = &buf[i + 3..];
+            if let Some(end) = rest.windows(2).position(|w| w == b"\x1b\\") {
+                let seq = &rest[..end];
+                if let Some(semi) = seq.iter().position(|&b| b == b';') {
+                    let (keys, payload) = (&seq[..semi], &seq[semi + 1..]);
+                    let ours = keys.split(|&b| b == b',').any(|kv| {
+                        kv.strip_prefix(b"i=")
+                            .and_then(|v| std::str::from_utf8(v).ok())
+                            .is_some_and(|v| v == QUERY_ID.to_string())
+                    });
+                    if ours {
+                        return Some(payload == b"OK");
+                    }
+                }
+                i += 3 + end + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Wraps a sequence for tmux passthrough: ESC P tmux; with every ESC doubled,
+/// then ST.
+pub fn tmux_passthrough(seq: &str) -> String {
+    let mut out = String::from("\x1bPtmux;");
+    for c in seq.chars() {
+        if c == '\x1b' {
+            out.push('\x1b');
+        }
+        out.push(c);
+    }
+    out.push_str("\x1b\\");
+    out
+}
+
+/// Waits up to `timeout_ms` for stdin to become readable.
+fn stdin_readable(timeout_ms: i32) -> bool {
+    let mut fd = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: poll reads and writes only the single pollfd passed here.
+    let n = unsafe { libc::poll(&mut fd, 1, timeout_ms) };
+    n > 0 && (fd.revents & libc::POLLIN) != 0
 }
 
 /// Pure form of [`use_kitty`], reading environment variables through `get`.
@@ -215,6 +340,25 @@ mod tests {
         for part in seq.split("\x1b\\").filter(|s| !s.is_empty()) {
             assert!(part.len() <= "\x1b_G".len() + 128 + CHUNK);
         }
+    }
+
+    #[test]
+    fn kitty_answer_is_matched_by_id_and_status() {
+        assert_eq!(kitty_answer(b"\x1b_Gi=7577;OK\x1b\\"), Some(true));
+        assert_eq!(kitty_answer(b"noise\x1b_Gi=7577;OK\x1b\\more"), Some(true));
+        assert_eq!(kitty_answer(b"\x1b_Ga=q,i=7577;OK\x1b\\"), Some(true));
+        assert_eq!(kitty_answer(b"\x1b_Gi=7577;ENOTSUPPORTED\x1b\\"), Some(false));
+        assert_eq!(kitty_answer(b"\x1b_Gi=7578;OK\x1b\\"), None);
+        assert_eq!(kitty_answer(b"\x1b_Gi=7577;OK"), None);
+        assert_eq!(kitty_answer(b""), None);
+    }
+
+    #[test]
+    fn tmux_passthrough_doubles_escapes() {
+        let wrapped = tmux_passthrough("\x1b[c");
+        assert!(wrapped.starts_with("\x1bPtmux;"));
+        assert!(wrapped.ends_with("\x1b\\"));
+        assert!(wrapped.contains("\x1b\x1b[c"));
     }
 
     #[test]
