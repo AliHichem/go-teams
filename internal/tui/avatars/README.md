@@ -1,1 +1,1 @@
-DiceBear "critters" style, version 11.x, seeds pm, jon, lili, david, 128px PNG. Generated from https://api.dicebear.com/11.x/critters/svg?seed=<seed>&size=128 and rasterized with rsvg-convert. Not fetched at runtime.
+DiceBear "critters" style, version 11.x, 128px PNG. One file per worktree dir (base of cwd): `mveek.png`, `jon.png`, `lili.png`, `david.png`. Seeds: `mveek.png` uses `pm`, the others use their dir name. Generated from https://api.dicebear.com/11.x/critters/svg?seed=<seed>&size=128 and rasterized with rsvg-convert. Not fetched at runtime.
