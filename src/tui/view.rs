@@ -34,9 +34,10 @@ use crate::status::State;
 /// across runs.
 const NAME_COLOURS: [u8; 12] = [2, 3, 4, 5, 6, 1, 9, 10, 11, 12, 13, 14];
 
-/// Height of one agent card in the agents pane: four content rows (name,
-/// cwd, state badge, newest message) between blank padding rows.
-const CARD_H: i32 = 6;
+/// Height of one agent card in the agents pane: three content rows (name
+/// with the state badge at its right, cwd, newest message) between blank
+/// padding rows.
+const CARD_H: i32 = 5;
 
 /// Renders the app's current view into `frame` and returns the avatar
 /// placements of the frame.
@@ -244,10 +245,14 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
 }
 
 /// One card per session inside the agents pane's inner area: avatar and
-/// name, cwd, the state badge, and the newest message. No card is bordered;
-/// the selected card alone carries a short thick green bar on its left,
-/// spanning its content rows. Cards are windowed so the selected one stays
-/// visible.
+/// name (state badge at the right of the name line), cwd, and the newest
+/// message. No card is bordered; the selected card alone carries a short
+/// thick green bar on its left, spanning its content rows. Agents sharing
+/// a worktree parent directory (at least two, parent at least two levels
+/// deep) are grouped under a header naming that parent, their cards
+/// indented with tree-branch connectors. Items are windowed whole so the
+/// selected card stays visible. Returns the placements plus the card
+/// window's start index and visible card count, for the scrollbar.
 fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usize, usize) {
     if area.is_empty() {
         return (Vec::new(), 0, 0);
@@ -262,88 +267,216 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
         );
         return (Vec::new(), 0, 0);
     }
-    let card_w = area.width as i32;
-    let visible = ((area.height as i32) / CARD_H).max(1) as usize;
-    let start = if app.sel >= visible { app.sel - visible + 1 } else { 0 };
-    let end = (start + visible).min(app.agents.len());
-    let mut imgs = Vec::new();
-    for (n, i) in (start..end).enumerate() {
-        let y = area.y as i32 + n as i32 * CARD_H;
-        if y + CARD_H > area.y as i32 + area.height as i32 {
+    #[derive(Clone)]
+    enum Item {
+        Header { path: String, count: usize },
+        Card { idx: usize, grouped: bool, last_in_group: bool },
+    }
+    impl Item {
+        fn height(&self) -> i32 {
+            match self {
+                Item::Header { .. } => 1,
+                Item::Card { .. } => CARD_H,
+            }
+        }
+    }
+    // Group by parent directory when at least two agents share a parent at
+    // least two levels deep (e.g. /app/ai-playground/{david,jon,lili});
+    // shallow parents (/app) stay ungrouped.
+    let parent_of = |cwd: &str| -> Option<String> {
+        let p = std::path::Path::new(cwd).parent()?;
+        if p.components().count() >= 3 {
+            Some(p.to_string_lossy().into_owned())
+        } else {
+            None
+        }
+    };
+    let mut counts: std::collections::HashMap<String, usize> = Default::default();
+    for ag in &app.agents {
+        if let Some(p) = parent_of(&ag.cwd) {
+            *counts.entry(p).or_default() += 1;
+        }
+    }
+    let grouped_parent = |cwd: &str| -> Option<String> {
+        let p = parent_of(cwd)?;
+        (counts.get(&p).copied().unwrap_or(0) >= 2).then_some(p)
+    };
+    let mut seq: Vec<Item> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = Default::default();
+    for (idx, ag) in app.agents.iter().enumerate() {
+        match grouped_parent(&ag.cwd) {
+            Some(p) => {
+                if seen.insert(p.clone()) {
+                    seq.push(Item::Header {
+                        count: counts[&p],
+                        path: p.clone(),
+                    });
+                }
+                let last_in_group = !app.agents.iter().skip(idx + 1).any(|o| parent_of(&o.cwd).as_deref() == Some(p.as_str())
+                    && counts.get(&p).copied().unwrap_or(0) >= 2);
+                seq.push(Item::Card {
+                    idx,
+                    grouped: true,
+                    last_in_group,
+                });
+            }
+            None => seq.push(Item::Card {
+                idx,
+                grouped: false,
+                last_in_group: false,
+            }),
+        }
+    }
+    let sel_item = seq
+        .iter()
+        .position(|it| matches!(it, Item::Card { idx, .. } if *idx == app.sel))
+        .unwrap_or(0);
+    // Window whole items upward from the selection so it stays visible.
+    let view_h = area.height as i32;
+    let mut start_idx = sel_item;
+    let mut fit_h = CARD_H;
+    for idx in (0..sel_item).rev() {
+        let ih = seq[idx].height();
+        if fit_h + ih > view_h {
             break;
         }
-        let ag = &app.agents[i];
-        let selected = i == app.sel;
-        let card = rect(area.x as i32, y, card_w, CARD_H);
-        // Content inset by one cell on every side for every card alike, so
-        // avatar and text keep their positions when the selection moves.
-        let inner = rect(
-            card.x as i32 + 1,
-            card.y as i32 + 1,
-            (card_w - 2).max(0),
-            CARD_H - 2,
-        );
-        if selected {
-            // The selection mark: a thick bar on the left, only as tall as
-            // the card's content rows, capped with rounded corners.
-            let last_row = inner.y + inner.height - 1;
-            for row in inner.y..inner.y + inner.height {
-                let symbol = if row == inner.y {
-                    "╭"
-                } else if row == last_row {
-                    "╰"
-                } else {
-                    "█"
-                };
-                if let Some(cell) = frame.buffer_mut().cell_mut((card.x, row)) {
-                    cell.set_symbol(symbol);
-                    cell.set_style(app.styles.selection_bar());
+        fit_h += ih;
+        start_idx = idx;
+    }
+    let cards_before = seq[..start_idx]
+        .iter()
+        .filter(|it| matches!(it, Item::Card { .. }))
+        .count();
+    let mut imgs = Vec::new();
+    let mut visible_cards = 0usize;
+    let mut y = area.y as i32;
+    for item in &seq[start_idx..] {
+        let ih = item.height();
+        if y + ih > area.y as i32 + area.height as i32 {
+            break;
+        }
+        match item {
+            Item::Header { path, count } => {
+                let base = std::path::Path::new(path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.clone());
+                let line = Line::from(vec![
+                    Span::styled(clip(&base, area.width as i32), app.styles.bold()),
+                    Span::styled(
+                        clip(&format!(" {path} ({count})"), area.width as i32),
+                        app.styles.dim(),
+                    ),
+                ]);
+                draw_line(frame, rect(area.x as i32, y, area.width as i32, 1), line);
+            }
+            Item::Card {
+                idx,
+                grouped,
+                last_in_group,
+            } => {
+                visible_cards += 1;
+                let ag = &app.agents[*idx];
+                let selected = *idx == app.sel;
+                let indent = if *grouped { 2 } else { 0 };
+                let card = rect(
+                    area.x as i32 + indent,
+                    y,
+                    area.width as i32 - indent,
+                    CARD_H,
+                );
+                let inner = rect(
+                    card.x as i32 + 1,
+                    card.y as i32 + 1,
+                    (card.width as i32 - 2).max(0),
+                    CARD_H - 2,
+                );
+                if *grouped {
+                    // Tree branch in the margin: a vertical rule through
+                    // the card, ├─ (or └─ for the group's last card) on
+                    // the name row.
+                    for row in card.y as i32..card.y as i32 + CARD_H {
+                        let name_row = row == inner.y as i32;
+                        let sym = if name_row {
+                            if *last_in_group { "└" } else { "├" }
+                        } else {
+                            "│"
+                        };
+                        if let Some(cell) = frame.buffer_mut().cell_mut((area.x, row as u16)) {
+                            cell.set_symbol(sym);
+                            cell.set_style(app.styles.dim());
+                        }
+                        if name_row {
+                            if let Some(cell) =
+                                frame.buffer_mut().cell_mut((area.x + 1, row as u16))
+                            {
+                                cell.set_symbol("─");
+                                cell.set_style(app.styles.dim());
+                            }
+                        }
+                    }
+                }
+                if selected {
+                    // The selection mark: a thick bar on the left, only as
+                    // tall as the card's content rows, capped rounded.
+                    let last_row = inner.y + inner.height - 1;
+                    for row in inner.y..inner.y + inner.height {
+                        let symbol = if row == inner.y {
+                            "╭"
+                        } else if row == last_row {
+                            "╰"
+                        } else {
+                            "█"
+                        };
+                        if let Some(cell) = frame.buffer_mut().cell_mut((card.x, row)) {
+                            cell.set_symbol(symbol);
+                            cell.set_style(app.styles.selection_bar());
+                        }
+                    }
+                }
+                if inner.width > 0 {
+                    let w = inner.width as i32;
+                    let pad = " ".repeat(AVATAR_COLS as usize + 1);
+                    let badge_text = badge(ag.state);
+                    let bw = display_width(&badge_text) as i32;
+                    let avail = (w - pad.len() as i32 - bw).max(0);
+                    let name_text = clip(&ag.name, avail);
+                    let gap = (avail - display_width(&name_text) as i32).max(0);
+                    let name_line = Line::from(vec![
+                        Span::styled(
+                            format!("{pad}{name_text}{}", " ".repeat(gap as usize)),
+                            app.styles.bold(),
+                        ),
+                        Span::styled(badge_text, badge_style(app, ag.state)),
+                    ]);
+                    let last = clip(&format!("{pad}↳ {}", last_text(ag)), w);
+                    let dir_line = Line::from(Span::styled(
+                        clip(&format!("{pad}{}", ag.cwd), w),
+                        app.styles.dim(),
+                    ));
+                    let rows = vec![name_line, dir_line, Line::from(last)];
+                    frame.render_widget(Paragraph::new(rows), inner);
+                    let slot = Slot {
+                        name: ag.dir().to_string(),
+                        x: 0,
+                        y: 0,
+                        cols: AVATAR_COLS,
+                        rows: AVATAR_ROWS,
+                    };
+                    imgs.extend(avatar::place(
+                        &[slot],
+                        card.x as i32,
+                        card.y as i32,
+                        card.width as i32,
+                        card.height as i32,
+                        &app.pics,
+                    ));
                 }
             }
         }
-        if inner.width == 0 {
-            continue;
-        }
-        let w = inner.width as i32;
-        let pad = " ".repeat(AVATAR_COLS as usize + 1);
-        let name = clip(&format!("{pad}{}", ag.name), w);
-        let label = clip(&badge(ag.state), w - pad.len() as i32);
-        let mut badge_spans = vec![Span::raw(clip(&pad, w))];
-        if !label.is_empty() {
-            badge_spans.push(Span::styled(label, badge_style(app, ag.state)));
-        }
-        let last = clip(&format!("{pad}↳ {}", last_text(ag)), w);
-        // The full cwd under the name, for every agent alike: titled
-        // sessions get their worktree spelled out under the task title,
-        // untitled ones (name == dir fallback) under the dir name.
-        let dir_line = Line::from(Span::styled(
-            clip(&format!("{pad}{}", ag.cwd), w),
-            app.styles.dim(),
-        ));
-        let rows = vec![
-            Line::from(Span::styled(name, app.styles.bold())),
-            dir_line,
-            Line::from(badge_spans),
-            Line::from(last),
-        ];
-        frame.render_widget(Paragraph::new(rows), inner);
-        let slot = Slot {
-            name: ag.dir().to_string(),
-            x: 0,
-            y: 0,
-            cols: AVATAR_COLS,
-            rows: AVATAR_ROWS,
-        };
-        imgs.extend(avatar::place(
-            &[slot],
-            card.x as i32,
-            card.y as i32,
-            card.width as i32,
-            card.height as i32,
-            &app.pics,
-        ));
+        y += ih;
     }
-    (imgs, start, visible)
+    (imgs, cards_before, visible_cards)
 }
 
 /// Column width of the timeline lane labels (worktree dir names).

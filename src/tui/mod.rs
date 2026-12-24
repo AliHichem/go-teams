@@ -448,14 +448,14 @@ mod tests {
     }
 
     /// The index of the first agent-card line containing `sub`. Card lines start
-    /// with the agents pane border and then the selection bar (`╭` selected)
-    /// or its blank inset margin (unselected), unlike the chat and session
-    /// panes whose text starts right after their border.
+    /// with the agents pane border and then the selection bar (`╭` selected),
+    /// a group branch (`├`/`└`), or a blank margin — unlike the chat and
+    /// session panes whose text starts right after their border.
     fn card_line_of(lines: &[String], sub: &str) -> Option<usize> {
         lines.iter().position(|l| {
             let mut it = l.chars();
             it.next() == Some('│')
-                && matches!(it.next(), Some('╭') | Some(' '))
+                && matches!(it.next(), Some('╭') | Some('├') | Some('└') | Some(' '))
                 // Only the agents-pane segment of the line (the first 48
                 // cells at the 120-wide test size), not the chat/session
                 // text sharing the row.
@@ -485,11 +485,12 @@ mod tests {
             let Some(row) = card_line_of(&lines, name) else {
                 panic!("{dir}: card line {name:?} not drawn");
             };
+            // Grouped cards are indented by 2, so the picture sits at col 4.
             assert!(
                 has_avatar(
                     app.placements(),
                     dir,
-                    2,
+                    4,
                     row as u16,
                     avatar::AVATAR_COLS as u16,
                     avatar::AVATAR_ROWS as u16
@@ -502,17 +503,44 @@ mod tests {
     }
 
     #[test]
+    fn agents_group_under_their_worktree_parent() {
+        let mut app = board_app();
+        // A fourth agent in a shallow parent stays ungrouped.
+        app.agents
+            .push(agent("Solo", "solo1", 99, "/app/go-teams", State::Idle));
+        let lines = render(&mut app, 120, 40);
+        // Header for the shared /app/x parent (3 members).
+        assert!(
+            lines.iter().any(|l| l.contains('x') && l.contains("/app/x") && l.contains("(3)")),
+            "no group header: {:?}",
+            lines.iter().filter(|l| l.contains("/app/x (")).collect::<Vec<_>>()
+        );
+        // Branch connectors on the grouped cards (├ non-last, └ last).
+        assert!(lines.iter().any(|l| l.contains('├')), "no ├ branch");
+        assert!(lines.iter().any(|l| l.contains('└')), "no └ branch");
+        // The ungrouped agent's card starts at the margin (no branch before
+        // its name on its line).
+        let solo_row = card_line_of(&lines, "Solo").unwrap();
+        assert!(
+            lines[solo_row].trim_start_matches('│').starts_with(' '),
+            "solo card indented/branched: {:?}",
+            lines[solo_row]
+        );
+    }
+
+    #[test]
     fn agent_cards_show_dir_under_the_name() {
         let mut app = board_app();
         let lines = render(&mut app, 120, 40);
-        // Titled session: the full cwd sits on the line under the title.
+        // Titled session: the full cwd sits on the line under the title,
+        // and the status badge rides on the title line itself.
         let row = card_line_of(&lines, "Review jon").unwrap();
         assert!(
             lines[row + 1].contains("/app/x/jon"),
             "no cwd under title: {:?}",
             lines[row + 1]
         );
-        assert!(lines[row + 2].contains("[◆ WAITING]"), "badge not third: {:?}", lines[row + 2]);
+        assert!(lines[row].contains("[◆ WAITING]"), "badge not on name line: {:?}", lines[row]);
         // Untitled session (name == dir): same full cwd under the dir name.
         app.agents[0].name = "mveek".into();
         let lines = render(&mut app, 120, 40);
@@ -609,23 +637,20 @@ mod tests {
     fn selected_agent_has_a_thick_left_bar_and_no_border() {
         let mut app = board_app();
         let buf = render_buffer(&mut app, 120, 40);
-        // Card 0 sits inside the agents pane (inner starts at col 1, row 2):
-        // no top edge, nothing above or below the bar.
-        assert_eq!(buf.cell((1, 2)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((2, 2)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((1, 7)).unwrap().symbol(), " ");
-        // The bar itself: rounded caps (╭/╰) around full blocks on the
-        // left column over the four content rows, green and bold.
-        for (row, want) in [(3u16, "╭"), (4, "█"), (5, "█"), (6, "╰")] {
-            let cell = buf.cell((1, row)).unwrap();
+        // The fixture agents share the /app/x parent, so they are grouped:
+        // a header row at inner row 2, then card 0 indented by 2 with its
+        // selection bar at col 3 over the three content rows (4..=6).
+        assert_eq!(buf.cell((3, 3)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((3, 7)).unwrap().symbol(), " ");
+        for (row, want) in [(4u16, "╭"), (5, "█"), (6, "╰")] {
+            let cell = buf.cell((3, row)).unwrap();
             assert_eq!(cell.symbol(), want, "row {row}");
             assert_eq!(cell.style().fg, Some(Color::Green), "row {row}");
             assert!(cell.style().add_modifier.contains(Modifier::BOLD), "row {row}");
         }
-        // The next card, 6 rows down, has no mark at all.
-        assert_eq!(buf.cell((1, 8)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((1, 9)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((1, 13)).unwrap().symbol(), " ");
+        // The next card, 5 rows down, has no mark at its bar column.
+        assert_eq!(buf.cell((3, 9)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((3, 13)).unwrap().symbol(), " ");
         // Status icons ride in the badges.
         let lines = render(&mut app, 120, 40);
         assert!(lines.iter().any(|l| l.contains("[● WORKING]")), "no working icon");

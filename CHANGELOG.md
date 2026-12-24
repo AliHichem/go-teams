@@ -6,6 +6,31 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
+The board grows stats, a timeline, and worktree structure.
+
+### Added
+
+- TIMELINE pane: full-width under the board, always-large rounded cards
+  with model names, refined to thin filled pills ending at last
+  activity; expandable with `t`, selection with `←`/`→` or `h`/`l`.
+- STATS pane with per-model usage shares, width matched to the timeline.
+- Scrollbars on all scrollable panes; `Tab` cycles pane focus; `c`
+  focuses chat, `Esc` returns to agents; the list view is removed.
+- Agents grouped by worktree parent, badge on the name line; full cwd
+  shown under each agent name; left rounded selection bar and status
+  icons; agents pane widened with selectable cards, kanban lanes dropped.
+- Procedurally generated avatars (the embedded DiceBear PNGs are
+  deleted), re-uploaded on terminal resize; kitty/Ghostty detected by
+  window variables, with a runtime Kitty query fallback.
+- Unselected agent cards lose their border.
+
+### Fixed
+
+- Timeline axis spacing from the first lane; timeline lists only agents
+  with records.
+
 ## [0.3.0] - 2026-12-24
 
 Rust becomes the main implementation. From this release on, the version
