@@ -1,9 +1,12 @@
 //! Rendering for the two views. The board view is the default: a top bar, the
 //! agents pane (each agent a selectable card, the selected one marked by a
 //! thick green bar on its left), the selected session's conversation as
-//! chat, and the selected session's details. The list view has the session
+//! chat, and the selected session's details, plus a full-width TIMELINE
+//! pane underneath with one lane per agent. The list view has the session
 //! list on the left and the selected session's details and conversation on
 //! the right.
+
+use std::time::{Duration, SystemTime};
 
 use chrono::Local;
 use ratatui::layout::Rect;
@@ -51,17 +54,19 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
         return Vec::new();
     }
     let err_h = if app.err.is_some() { 1 } else { 0 };
-    let body_h = (height - 2 - err_h).max(6); // top bar and hints take two lines
+    let tl_h = timeline_height(app, height);
+    let body_h = (height - 2 - err_h - tl_h).max(6); // top bar and hints take two lines
 
     draw_line(frame, rect(0, 0, width, 1), top_bar(app));
     let placements = body(app, frame, 1, body_h);
+    timeline_pane(app, frame, 0, 1 + body_h, width, tl_h);
     if let Some(err) = &app.err {
-        draw_line(frame, rect(0, 1 + body_h, width, 1), err_line(app, err, width));
+        draw_line(frame, rect(0, 1 + body_h + tl_h, width, 1), err_line(app, err, width));
     }
     let hints = if app.chat_focus { HINTS_CHAT } else { HINTS_BOARD };
     draw_line(
         frame,
-        rect(0, 1 + body_h + err_h, width, 1),
+        rect(0, height - 1, width, 1),
         Line::from(clip(hints, width)),
     );
     placements
@@ -248,6 +253,245 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
         ));
     }
     imgs
+}
+
+/// Column width of the timeline lane labels (worktree dir names).
+const TL_GUTTER: i32 = 14;
+/// Most lanes the timeline shows at once; the rest window around the
+/// selection like the agent cards.
+const TL_MAX_LANES: i32 = 8;
+
+/// Height of the timeline pane: border, axis row, and one row per visible
+/// lane, capped so the board keeps most of the screen.
+fn timeline_height(app: &App, frame_h: i32) -> i32 {
+    let lanes = (app.agents.len() as i32).min(TL_MAX_LANES);
+    (lanes + 3).min((frame_h / 3).max(3))
+}
+
+fn stamp_hm(t: SystemTime) -> String {
+    use chrono::DateTime;
+    let dt: DateTime<Local> = t.into();
+    dt.format("%H:%M").to_string()
+}
+
+fn rec_time(r: &Record) -> Option<SystemTime> {
+    r.time
+        .as_ref()
+        .map(|t| SystemTime::UNIX_EPOCH + Duration::from_millis(t.timestamp_millis().max(0) as u64))
+}
+
+/// The timeline's overall range: from the earliest session start to now
+/// (or the latest activity, whichever is later), padded to a minute.
+fn tl_range(app: &App) -> Option<(SystemTime, SystemTime)> {
+    let mut t0: Option<SystemTime> = None;
+    let mut t1: Option<SystemTime> = None;
+    let mut eat = |t: SystemTime| {
+        t0 = Some(t0.map_or(t, |v| v.min(t)));
+        t1 = Some(t1.map_or(t, |v| v.max(t)));
+    };
+    for ag in &app.agents {
+        if let Some(s) = ag.session.started {
+            eat(s.into());
+        }
+        if let Some(m) = ag.session.modified {
+            eat(m);
+        }
+        for r in ag.session.records.iter() {
+            if let Some(t) = rec_time(r) {
+                eat(t);
+            }
+        }
+    }
+    let (t0, t1) = (t0?, t1?);
+    let now = SystemTime::now();
+    let t1 = t1.max(now);
+    let t1 = if t1.duration_since(t0).is_ok_and(|d| d < Duration::from_secs(60)) {
+        t0 + Duration::from_secs(60)
+    } else {
+        t1
+    };
+    Some((t0, t1))
+}
+
+/// Maps `t` onto a plot `w` cells wide spanning `[t0, t1]`; clamped inside.
+pub(super) fn tl_pos(t: SystemTime, t0: SystemTime, t1: SystemTime, w: i32) -> i32 {
+    if w <= 1 || t1 <= t0 {
+        return 0;
+    }
+    let span = t1.duration_since(t0).unwrap_or_default().as_millis() as i128;
+    let rel = t.duration_since(t0).map(|d| d.as_millis() as i128).unwrap_or(0);
+    ((rel * (w as i128 - 1)) / span).clamp(0, w as i128 - 1) as i32
+}
+
+/// The agent's first known time: session start, else its first record,
+/// else the transcript's last write.
+fn agent_start(ag: &Agent) -> Option<SystemTime> {
+    ag.session
+        .started
+        .map(SystemTime::from)
+        .or_else(|| ag.session.records.first().and_then(rec_time))
+        .or(ag.session.modified)
+}
+
+/// The agent's last known activity: transcript mtime, else its newest
+/// record time, else its start.
+fn agent_last(ag: &Agent) -> Option<SystemTime> {
+    ag.session
+        .modified
+        .or_else(|| ag.session.records.last().and_then(rec_time))
+        .or_else(|| agent_start(ag))
+}
+
+/// Draws the full-width timeline pane at (x, y), w x h: a time axis and one
+/// lane per agent — a faint track to now, a heavy activity bar in the
+/// state's colour, and a marker per conversation record.
+fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
+    let area = rect(x, y, w, h).intersection(frame.area());
+    if area.is_empty() {
+        return;
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(app.styles.border())
+        .title(" TIMELINE ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
+    let plot_w = (inner.width as i32 - TL_GUTTER).max(0);
+    let range = tl_range(app);
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    // Axis row: a tick line with clock labels overlaid at the plot ends
+    // (and the middle when the pane is wide enough), all in dim style.
+    let mut axis_chars = vec!['─'; plot_w.max(0) as usize];
+    if plot_w > 2 {
+        for q in [1i32, 2, 3] {
+            axis_chars[(plot_w * q / 4) as usize] = '┬';
+        }
+    }
+    if let Some((t0, t1)) = range {
+        let put = |chars: &mut Vec<char>, at: i32, text: &str| {
+            for (i, ch) in text.chars().enumerate() {
+                let idx = at + i as i32;
+                if idx >= 0 && (idx as usize) < chars.len() {
+                    chars[idx as usize] = ch;
+                }
+            }
+        };
+        put(&mut axis_chars, 0, &stamp_hm(t0));
+        put(&mut axis_chars, plot_w - 5, &stamp_hm(t1));
+        if plot_w >= 40 {
+            let mid = t0 + t1.duration_since(t0).unwrap_or_default() / 2;
+            put(&mut axis_chars, plot_w / 2 - 2, &stamp_hm(mid));
+        }
+    }
+    let axis_text: String = axis_chars.into_iter().collect();
+    rows.push(Line::from(vec![
+        Span::raw(" ".repeat(TL_GUTTER as usize)),
+        Span::styled(axis_text, app.styles.dim()),
+    ]));
+    let lane_room = (inner.height as i32 - 1).max(0) as usize;
+    for line in timeline_lanes(app, plot_w, range, lane_room) {
+        rows.push(line);
+    }
+    frame.render_widget(Paragraph::new(rows), inner);
+}
+
+/// One lane row per visible agent, windowed around the selection.
+fn timeline_lanes(
+    app: &App,
+    plot_w: i32,
+    range: Option<(SystemTime, SystemTime)>,
+    lane_room: usize,
+) -> Vec<Line<'static>> {
+    let visible = (TL_MAX_LANES as usize).min(app.agents.len()).min(lane_room);
+    if app.agents.is_empty() || plot_w <= 0 {
+        return vec![Line::from(Span::styled(
+            "no sessions yet",
+            app.styles.dim(),
+        ))];
+    }
+    let start = if app.sel >= visible && visible > 0 {
+        app.sel - visible + 1
+    } else {
+        0
+    };
+    let end = (start + visible).min(app.agents.len());
+    let mut rows = Vec::new();
+    for i in start..end {
+        let ag = &app.agents[i];
+        let dir = ag.dir();
+        let label = clip(dir, TL_GUTTER - 1);
+        let label = format!("{label:<width$}", width = TL_GUTTER as usize);
+        let label_style = if i == app.sel {
+            app.styles.bold()
+        } else {
+            app.styles.fg(sender_colour(dir))
+        };
+        let mut spans = vec![Span::styled(label, label_style)];
+        let Some((t0, t1)) = range else {
+            spans.push(Span::styled("— no times", app.styles.dim()));
+            rows.push(Line::from(spans));
+            continue;
+        };
+        let mut cells: Vec<(char, Style)> = vec![('─', app.styles.dim()); plot_w as usize];
+        if let (Some(start_t), Some(last_t)) = (agent_start(ag), agent_last(ag)) {
+            let xa = tl_pos(start_t, t0, t1, plot_w);
+            let xb = tl_pos(last_t, t0, t1, plot_w);
+            let bar_style = badge_style(app, ag.state);
+            for cx in xa..=xb {
+                cells[cx as usize] = ('━', if i == app.sel { bar_style.add_modifier(ratatui::style::Modifier::BOLD) } else { bar_style });
+            }
+            // One marker per conversation record, by role.
+            for r in ag.session.records.iter() {
+                let Some(rt) = rec_time(r) else { continue };
+                let (glyph, style) = match r.role.as_str() {
+                    "user" => ('●', app.styles.fg(7)),
+                    "assistant" => ('◆', app.styles.fg(2)),
+                    "toolResult" => ('▲', app.styles.fg(6)),
+                    _ => ('■', app.styles.dim()),
+                };
+                cells[tl_pos(rt, t0, t1, plot_w) as usize] = (glyph, style);
+            }
+            // State icon at the last activity, and a tick at now when the
+            // agent has been quiet since.
+            let icon = match ag.state {
+                State::Working => '●',
+                State::Waiting => '◆',
+                State::Idle => '○',
+            };
+            cells[xb as usize] = (icon, bar_style);
+            let xn = tl_pos(SystemTime::now(), t0, t1, plot_w);
+            if xn > xb && ag.state == State::Idle {
+                cells[xn as usize] = ('│', app.styles.dim());
+            }
+        } else {
+            spans.push(Span::styled("— no times", app.styles.dim()));
+            rows.push(Line::from(spans));
+            continue;
+        }
+        // Group consecutive cells of equal style into spans.
+        let mut cur = String::new();
+        let mut cur_style: Option<Style> = None;
+        for (ch, style) in cells {
+            if cur_style == Some(style) {
+                cur.push(ch);
+            } else {
+                if let Some(s) = cur_style {
+                    spans.push(Span::styled(std::mem::take(&mut cur), s));
+                }
+                cur.push(ch);
+                cur_style = Some(style);
+            }
+        }
+        if let Some(s) = cur_style {
+            spans.push(Span::styled(cur, s));
+        }
+        rows.push(Line::from(spans));
+    }
+    rows
 }
 
 /// The start of the session's newest message, or "no messages".

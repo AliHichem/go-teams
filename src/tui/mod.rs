@@ -1,7 +1,8 @@
 //! Shows the running omp sessions in two modes. The board view is the default:
 //! a top bar, then three panes: the selectable agents list (each session a
 //! card, the selected one with a thick green bar on its left), the selected
-//! session's conversation as chat, and the selected session's details. The
+//! session's conversation as chat, and the selected session's details, with
+//! a full-width timeline of every agent's activity underneath. The
 //! list view has the session list on the left and the selected session's
 //! details and conversation on the right. Tab switches between them. Terminals
 //! narrower than [STACK_BELOW] stack the board panes. The feed is polled, so
@@ -587,6 +588,40 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("[● WORKING]")), "no working icon");
         assert!(lines.iter().any(|l| l.contains("[◆ WAITING]")), "no waiting icon");
         assert!(lines.iter().any(|l| l.contains("[○ IDLE]")), "no idle icon");
+    }
+
+    #[test]
+    fn timeline_pane_draws_axis_and_lanes() {
+        use std::time::{Duration, SystemTime};
+        let mut app = board_app();
+        let now = SystemTime::now();
+        let fixed = chrono::FixedOffset::east_opt(0).unwrap();
+        let dt = |t: SystemTime| chrono::DateTime::<chrono::Utc>::from(t).with_timezone(&fixed);
+        let rec = |secs_ago: u64, role: &str| Record {
+            time: Some(dt(now - Duration::from_secs(secs_ago))),
+            role: role.into(),
+            text: "x".into(),
+        };
+        app.agents[0].session.started = Some(dt(now - Duration::from_secs(600)));
+        app.agents[0].session.modified = Some(now - Duration::from_secs(60));
+        app.agents[0].session.records = std::rc::Rc::new(vec![
+            rec(500, "user"),
+            rec(300, "assistant"),
+            rec(120, "toolResult"),
+        ]);
+        let lines = render(&mut app, 120, 40);
+        assert!(lines.iter().any(|l| l.contains("TIMELINE")), "no timeline title");
+        assert!(lines.iter().any(|l| l.contains('┬')), "no axis ticks");
+        // Lane rows carry the dir labels and heavy activity bars.
+        assert!(lines.iter().any(|l| l.contains("mveek") && l.contains('━')), "no mveek lane");
+        // Untouched agents still get a lane (here: no times).
+        assert!(lines.iter().any(|l| l.contains("jon")), "no jon lane");
+        // Position mapping clamps and hits the ends.
+        let (t0, t1) = (now - Duration::from_secs(600), now);
+        assert_eq!(view::tl_pos(t0, t0, t1, 101), 0);
+        assert_eq!(view::tl_pos(t1, t0, t1, 101), 100);
+        assert_eq!(view::tl_pos(t0 - Duration::from_secs(60), t0, t1, 101), 0);
+        assert_eq!(view::tl_pos(t1 + Duration::from_secs(60), t0, t1, 101), 100);
     }
 
     #[test]
