@@ -109,6 +109,8 @@ impl Feed {
             cwd: r.cwd.clone(),
             title: r.title.clone(),
             model: r.model.clone(),
+            model_tokens: r.model_tokens.clone(),
+            model_msgs: r.model_msgs.clone(),
             started: r.started,
             modified: r.modified,
             last: r.last.clone(),

@@ -101,7 +101,17 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
 
     draw_line(frame, rect(0, 0, width, 1), top_bar(app));
     let placements = body(app, frame, 1, body_h);
-    timeline_pane(app, frame, 0, 1 + body_h, width, tl_h);
+    // Bottom row: the STATS pane on the left, the borderless timeline
+    // filling the rest. On narrow terminals the stats pane gives way.
+    let stats_w = if width >= 64 {
+        (width / 4).clamp(24, 36)
+    } else {
+        0
+    };
+    if stats_w > 0 {
+        stats_pane(app, frame, 0, 1 + body_h, stats_w, tl_h);
+    }
+    timeline_pane(app, frame, stats_w, 1 + body_h, width - stats_w, tl_h);
     if let Some(err) = &app.err {
         draw_line(frame, rect(0, 1 + body_h + tl_h, width, 1), err_line(app, err, width));
     }
@@ -423,10 +433,43 @@ fn agent_last(ag: &Agent) -> Option<SystemTime> {
         .or_else(|| agent_start(ag))
 }
 
-/// Draws the full-width timeline pane at (x, y), w x h: a time axis and one
-/// lane per agent — a faint track to now, a heavy activity bar in the
-/// state's colour, and a marker per conversation record.
-fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
+/// Per-model usage shares across all agents: a name, a proportional bar,
+/// its percentage of the total, and the total itself (tokens, or
+/// assistant messages when no usage was recorded). Sorted descending.
+fn model_usage(app: &App) -> (Vec<(String, u64)>, bool) {
+    let mut tokens: std::collections::BTreeMap<String, u64> = Default::default();
+    let mut msgs: std::collections::BTreeMap<String, u64> = Default::default();
+    for ag in &app.agents {
+        for (m, v) in &ag.session.model_tokens {
+            *tokens.entry(m.clone()).or_default() += *v;
+        }
+        for (m, v) in &ag.session.model_msgs {
+            *msgs.entry(m.clone()).or_default() += *v;
+        }
+    }
+    let (map, by_tokens) = if tokens.values().sum::<u64>() > 0 {
+        (tokens, true)
+    } else {
+        (msgs, false)
+    };
+    let mut rows: Vec<(String, u64)> = map.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    (rows, by_tokens)
+}
+
+fn fmt_num(v: u64) -> String {
+    if v >= 1_000_000 {
+        format!("{:.1}M", v as f64 / 1_000_000.0)
+    } else if v >= 1_000 {
+        format!("{:.1}k", v as f64 / 1_000.0)
+    } else {
+        format!("{v}")
+    }
+}
+
+/// Draws the STATS pane at (x, y), w x h: each model's percentage share of
+/// overall usage across the running sessions.
+fn stats_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
     let area = rect(x, y, w, h).intersection(frame.area());
     if area.is_empty() {
         return;
@@ -434,13 +477,52 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(pane_border(app, Focus::Timeline))
-        .title(" TIMELINE ");
+        .border_style(app.styles.border())
+        .title(" STATS ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.is_empty() {
         return;
     }
+    let iw = inner.width as i32;
+    let (rows, by_tokens) = model_usage(app);
+    let total: u64 = rows.iter().map(|(_, v)| *v).sum();
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if rows.is_empty() || total == 0 {
+        lines.push(Line::from(Span::styled("no usage yet", app.styles.dim())));
+    } else {
+        let unit = if by_tokens { "tokens" } else { "msgs" };
+        lines.push(Line::from(Span::styled(
+            clip(&format!("total {} {unit}", fmt_num(total)), iw),
+            app.styles.dim(),
+        )));
+        for (model, v) in &rows {
+            let pct = (v * 100 / total) as u32;
+            let bar_n = ((pct as usize) * 5 / 100).max(1).min(5);
+            let bar: String = "█".repeat(bar_n) + &"░".repeat(5 - bar_n);
+            let name_w = (iw - 17).max(4);
+            let name = clip(model, name_w);
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{name:<width$}", width = name_w as usize),
+                    app.styles.fg(sender_colour(model)),
+                ),
+                Span::styled(bar, app.styles.fg(sender_colour(model))),
+                Span::raw(format!(" {pct}% {}", fmt_num(*v))),
+            ]));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Draws the borderless timeline at (x, y), w x h: a time axis and one
+/// pill lane per agent. The TIMELINE label sits in the axis gutter.
+fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
+    let area = rect(x, y, w, h).intersection(frame.area());
+    if area.is_empty() {
+        return;
+    }
+    let inner = area;
     let plot_w = (inner.width as i32 - TL_GUTTER).max(0);
     let range = tl_range(app);
     let mut rows: Vec<Line<'static>> = Vec::new();
@@ -469,8 +551,16 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         }
     }
     let axis_text: String = axis_chars.into_iter().collect();
+    let gutter_style = if app.focus == Focus::Timeline {
+        pane_border(app, Focus::Timeline)
+    } else {
+        app.styles.dim()
+    };
     rows.push(Line::from(vec![
-        Span::raw(" ".repeat(TL_GUTTER as usize)),
+        Span::styled(
+            format!("{:<width$}", "TIMELINE", width = TL_GUTTER as usize),
+            gutter_style,
+        ),
         Span::styled(axis_text, app.styles.dim()),
     ]));
     // Rows left under the axis: each lane is two rows (pill, model name),
@@ -492,8 +582,8 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         app,
         frame,
         area.x as i32 + area.width as i32 - 1,
-        area.y as i32 + 1,
-        area.height as i32 - 2,
+        area.y as i32,
+        area.height as i32,
         Focus::Timeline,
         app.agents.len(),
         lane_visible,

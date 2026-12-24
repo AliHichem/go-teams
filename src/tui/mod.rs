@@ -685,8 +685,10 @@ mod tests {
             .iter()
             .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        let xb = view::tl_pos(now - Duration::from_secs(60), now - Duration::from_secs(600), now, 104);
-        let cap_x = 1u16 + 14 + xb as u16; // pane border + gutter + plot position
+        // The timeline sits right of the 30-column STATS pane; its plot is
+        // 120 - 30 (stats) - 14 (gutter) = 76 cells wide, borderless.
+        let xb = view::tl_pos(now - Duration::from_secs(60), now - Duration::from_secs(600), now, 76);
+        let cap_x = 30u16 + 14 + xb as u16; // stats pane + gutter + plot position
         assert_eq!(buf.cell((cap_x, lane_row)).unwrap().symbol(), "◗");
         assert!(
             (cap_x + 1..119u16).all(|x| buf.cell((x, lane_row)).unwrap().style().bg
@@ -751,6 +753,42 @@ mod tests {
         app.sess_back = 2;
         let buf = render_buffer(&mut app, 120, 14);
         assert!(thumb_on(&buf, 119, 1, 10), "no session thumb on overflow");
+    }
+
+    #[test]
+    fn stats_pane_shows_model_usage_shares() {
+        let mut app = board_app();
+        app.agents[0]
+            .session
+            .model_tokens
+            .insert("claude-haiku-5-5".into(), 300);
+        app.agents[1]
+            .session
+            .model_tokens
+            .insert("qwen3.7-plus".into(), 100);
+        app.agents[2]
+            .session
+            .model_tokens
+            .insert("claude-haiku-5-5".into(), 0);
+        let lines = render(&mut app, 120, 40);
+        assert!(lines.iter().any(|l| l.contains("STATS")), "no stats title");
+        assert!(lines.iter().any(|l| l.contains("total 400 tokens")), "no total row");
+        assert!(
+            lines.iter().any(|l| l.contains("claude-haik") && l.contains("75%")),
+            "no 75% claude row"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("qwen3.7-plu") && l.contains("25%")),
+            "no 25% qwen row"
+        );
+        // The timeline next to it is borderless: its lane row does not start
+        // with a border glyph at the pane's left edge (col 30).
+        let buf = render_buffer(&mut app, 120, 40);
+        let lane_row = lines
+            .iter()
+            .position(|l| l.contains("mveek") && l.contains("no times"))
+            .unwrap() as u16;
+        assert_ne!(buf.cell((30, lane_row)).unwrap().symbol(), "│");
     }
 
     #[test]

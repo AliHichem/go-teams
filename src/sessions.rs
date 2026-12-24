@@ -1,6 +1,7 @@
 //! Reads omp session transcripts (JSONL). Read-only. Only `message` and
 //! `custom_message` records are kept; other record types are skipped.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::io;
 use std::path::Path;
@@ -44,6 +45,10 @@ pub struct Session {
     pub title: String,
     /// Model of the newest assistant message; empty if none seen.
     pub model: String,
+    /// Summed `usage.totalTokens` per model over this transcript.
+    pub model_tokens: BTreeMap<String, u64>,
+    /// Assistant message count per model over this transcript.
+    pub model_msgs: BTreeMap<String, u64>,
     pub started: Option<DateTime<FixedOffset>>,
     /// Transcript mtime at the last read.
     pub modified: Option<SystemTime>,
@@ -67,10 +72,17 @@ struct Wire {
 }
 
 #[derive(Deserialize)]
+struct WireUsage {
+    #[serde(rename = "totalTokens")]
+    total_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct WireMessage {
     role: Option<String>,
     content: Option<Value>,
     model: Option<String>,
+    usage: Option<WireUsage>,
 }
 
 /// Reads records appended to one transcript since the previous call. The header
@@ -81,6 +93,8 @@ pub struct Reader {
     pub cwd: String,
     pub title: String,
     pub model: String,
+    pub model_tokens: BTreeMap<String, u64>,
+    pub model_msgs: BTreeMap<String, u64>,
     pub started: Option<DateTime<FixedOffset>>,
     pub modified: Option<SystemTime>,
     pub last: Turn,
@@ -94,6 +108,8 @@ impl Reader {
             cwd: String::new(),
             title: String::new(),
             model: String::new(),
+            model_tokens: BTreeMap::new(),
+            model_msgs: BTreeMap::new(),
             started: None,
             modified: None,
             last: Turn::default(),
@@ -113,6 +129,8 @@ impl Reader {
             self.last = Turn::default();
             self.title.clear();
             self.model.clear();
+            self.model_tokens.clear();
+            self.model_msgs.clear();
         }
         self.modified = self.t.mod_time();
         let mut recs = Vec::new();
@@ -135,9 +153,17 @@ impl Reader {
                 "message" => {
                     let Some(m) = w.message else { continue };
                     let role = m.role.unwrap_or_default();
-                    if let Some(model) = &m.model {
-                        if !model.is_empty() {
-                            self.model = model.clone();
+                    if role == "assistant" {
+                        if let Some(model) = &m.model {
+                            if !model.is_empty() {
+                                self.model = model.clone();
+                                *self.model_msgs.entry(model.clone()).or_default() += 1;
+                                if let Some(tokens) = m.usage.as_ref().and_then(|u| u.total_tokens) {
+                                    if tokens > 0 {
+                                        *self.model_tokens.entry(model.clone()).or_default() += tokens;
+                                    }
+                                }
+                            }
                         }
                     }
                     let (text, tools) = message_body(m.content.as_ref());
@@ -211,9 +237,12 @@ mod tests {
         writeln!(f, r#"{{"type":"session","id":"s1","cwd":"/app/x","timestamp":"2026-12-24T00:00:00Z"}}"#).unwrap();
         writeln!(f, r#"{{"type":"message","message":{{"role":"user","content":"hi","timestamp":"2026-12-24T00:01:00Z"}}}}"#).unwrap();
         writeln!(f, r#"{{"type":"message","message":{{"role":"assistant","model":"claude-haiku-5-5","provider":"opencode-go","content":[{{"type":"text","text":"hello"}}],"timestamp":"2026-12-24T00:02:00Z"}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"message","message":{{"role":"assistant","model":"claude-haiku-5-5","provider":"opencode-go","content":[{{"type":"text","text":"again"}}],"usage":{{"input":10,"output":32,"totalTokens":42}},"timestamp":"2026-12-24T00:03:00Z"}}}}"#).unwrap();
         drop(f);
         let s = load(&path).unwrap();
         assert_eq!(s.model, "claude-haiku-5-5");
+        assert_eq!(s.model_tokens["claude-haiku-5-5"], 42);
+        assert_eq!(s.model_msgs["claude-haiku-5-5"], 2);
         assert_eq!(s.id, "s1");
     }
 }
@@ -228,6 +257,8 @@ pub fn load(path: &Path) -> io::Result<Session> {
         cwd: r.cwd,
         title: r.title,
         model: r.model,
+        model_tokens: r.model_tokens,
+        model_msgs: r.model_msgs,
         started: r.started,
         modified: r.modified,
         last: r.last,
