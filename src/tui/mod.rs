@@ -37,7 +37,7 @@ const STACK_BELOW: i32 = 100;
 const AGENTS_W: i32 = 56;
 /// Board session details pane width cap, columns.
 const SESSION_W: i32 = 36;
-const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [q] Quit";
+const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [t] Timeline  [q] Quit";
 const HINTS_CHAT: &str = "[^/v] Scroll  [c/esc] Leave chat  [Tab] Switch Pane  [q] Quit";
 
 /// Whether styled output (colour, bold, reverse) is emitted, given NO_COLOR
@@ -184,6 +184,8 @@ pub struct App {
     chat_focus: bool,
     /// Messages scrolled back from the newest.
     chat_back: usize,
+    /// The timeline pane expanded (tall, two-row lanes) instead of a strip.
+    tl_expanded: bool,
     /// Generated pictures, cached by dir name; grows as new agents appear.
     pics: Vec<Avatar>,
     id_base: u32,
@@ -204,6 +206,7 @@ impl App {
             board_mode: true,
             chat_focus: false,
             chat_back: 0,
+            tl_expanded: false,
             pics: Vec::new(),
             id_base: avatar::id_base(),
             kitty: kitty::use_kitty(),
@@ -241,6 +244,9 @@ impl App {
             }
             KeyCode::Char('c') if plain && self.board_mode => {
                 self.chat_focus = !self.chat_focus;
+            }
+            KeyCode::Char('t') if plain && self.board_mode => {
+                self.tl_expanded = !self.tl_expanded;
             }
             KeyCode::Esc if plain && self.board_mode => self.chat_focus = false,
             KeyCode::Up if plain => self.up_or_scroll(),
@@ -622,6 +628,24 @@ mod tests {
         assert_eq!(view::tl_pos(t1, t0, t1, 101), 100);
         assert_eq!(view::tl_pos(t0 - Duration::from_secs(60), t0, t1, 101), 0);
         assert_eq!(view::tl_pos(t1 + Duration::from_secs(60), t0, t1, 101), 100);
+        // Expanded mode: gridlines, a detail row per lane, and a legend.
+        // Give jon a short mid-axis bar so gridlines show in his idle track.
+        app.agents[1].session.started = Some(dt(now - Duration::from_secs(500)));
+        app.agents[1].session.modified = Some(now - Duration::from_secs(400));
+        app.tl_expanded = true;
+        let lines = render(&mut app, 120, 40);
+        assert!(lines.iter().any(|l| l.contains('┆')), "no gridlines when expanded");
+        assert!(
+            lines.iter().any(|l| l.contains("toolResult")),
+            "no detail row when expanded"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("(t to collapse)")),
+            "no legend when expanded"
+        );
+        // `t` toggles it back off.
+        assert!(!app.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE)));
+        assert!(!app.tl_expanded);
     }
 
     #[test]

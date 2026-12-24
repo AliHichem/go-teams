@@ -257,15 +257,23 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
 
 /// Column width of the timeline lane labels (worktree dir names).
 const TL_GUTTER: i32 = 14;
-/// Most lanes the timeline shows at once; the rest window around the
+/// Most lanes the strip timeline shows at once; the rest window around the
 /// selection like the agent cards.
 const TL_MAX_LANES: i32 = 8;
+/// Most lanes the expanded timeline shows at once (two rows per lane).
+const TL_EXPANDED_MAX_LANES: i32 = 12;
 
-/// Height of the timeline pane: border, axis row, and one row per visible
-/// lane, capped so the board keeps most of the screen.
+/// Height of the timeline pane. Strip: border, axis row, and one row per
+/// visible lane, capped at a third of the screen. Expanded (`t`): two rows
+/// per lane plus axis and legend, up to three fifths of the screen.
 fn timeline_height(app: &App, frame_h: i32) -> i32 {
-    let lanes = (app.agents.len() as i32).min(TL_MAX_LANES);
-    (lanes + 3).min((frame_h / 3).max(3))
+    let strip = ((app.agents.len() as i32).min(TL_MAX_LANES) + 3).min((frame_h / 3).max(3));
+    if !app.tl_expanded {
+        return strip;
+    }
+    let want = (app.agents.len() as i32).min(TL_EXPANDED_MAX_LANES) * 3 + 3;
+    let cap = (frame_h * 3 / 5).max(strip);
+    want.min(cap)
 }
 
 fn stamp_hm(t: SystemTime) -> String {
@@ -392,9 +400,24 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         Span::raw(" ".repeat(TL_GUTTER as usize)),
         Span::styled(axis_text, app.styles.dim()),
     ]));
-    let lane_room = (inner.height as i32 - 1).max(0) as usize;
-    for line in timeline_lanes(app, plot_w, range, lane_room) {
+    // Rows left under the axis: in expanded mode each lane takes three rows
+    // (bar, detail, spacer) and the last row is the legend.
+    let lane_room = if app.tl_expanded {
+        ((inner.height as i32 - 2).max(0) / 3) as usize
+    } else {
+        (inner.height as i32 - 1).max(0) as usize
+    };
+    for line in timeline_lanes(app, plot_w, range, lane_room, app.tl_expanded) {
         rows.push(line);
+    }
+    if app.tl_expanded {
+        rows.push(Line::from(Span::styled(
+            clip(
+                "● user  ◆ assistant  ▲ toolResult  ━ active  ─ idle track  (t to collapse)",
+                inner.width as i32,
+            ),
+            app.styles.dim(),
+        )));
     }
     frame.render_widget(Paragraph::new(rows), inner);
 }
@@ -405,8 +428,14 @@ fn timeline_lanes(
     plot_w: i32,
     range: Option<(SystemTime, SystemTime)>,
     lane_room: usize,
+    expanded: bool,
 ) -> Vec<Line<'static>> {
-    let visible = (TL_MAX_LANES as usize).min(app.agents.len()).min(lane_room);
+    let max_lanes = if expanded {
+        TL_EXPANDED_MAX_LANES as usize
+    } else {
+        TL_MAX_LANES as usize
+    };
+    let visible = max_lanes.min(app.agents.len()).min(lane_room);
     if app.agents.is_empty() || plot_w <= 0 {
         return vec![Line::from(Span::styled(
             "no sessions yet",
@@ -437,6 +466,12 @@ fn timeline_lanes(
             continue;
         };
         let mut cells: Vec<(char, Style)> = vec![('─', app.styles.dim()); plot_w as usize];
+        if expanded && plot_w > 2 {
+            // Vertical gridlines under the axis ticks.
+            for q in [1i32, 2, 3] {
+                cells[(plot_w * q / 4) as usize] = ('┆', app.styles.dim());
+            }
+        }
         if let (Some(start_t), Some(last_t)) = (agent_start(ag), agent_last(ag)) {
             let xa = tl_pos(start_t, t0, t1, plot_w);
             let xb = tl_pos(last_t, t0, t1, plot_w);
@@ -490,8 +525,48 @@ fn timeline_lanes(
             spans.push(Span::styled(cur, s));
         }
         rows.push(Line::from(spans));
+        if expanded {
+            rows.push(timeline_detail(app, ag, plot_w));
+            if i + 1 < end {
+                rows.push(Line::raw(""));
+            }
+        }
     }
     rows
+}
+
+/// Compact duration: `45s`, `12m`, `1h05m`.
+fn dur_fmt(d: Duration) -> String {
+    let s = d.as_secs();
+    if s < 60 {
+        format!("{s}s")
+    } else if s < 3600 {
+        format!("{}m", s / 60)
+    } else {
+        format!("{}h{:02}m", s / 3600, (s % 3600) / 60)
+    }
+}
+
+/// The expanded mode's second lane row: the newest record and how long the
+/// session has been active.
+fn timeline_detail(app: &App, ag: &Agent, plot_w: i32) -> Line<'static> {
+    let detail = match ag.session.records.last() {
+        Some(r) => format!(
+            "↳ {} · {} · {}",
+            r.role,
+            one_line(&preview(&r.text), 0),
+            stamp(r.time.as_ref())
+        ),
+        None => "↳ no messages".to_string(),
+    };
+    let detail = match (agent_start(ag), agent_last(ag)) {
+        (Some(s), Some(l)) if l > s => format!("{detail} · {}", dur_fmt(l.duration_since(s).unwrap_or_default())),
+        _ => detail,
+    };
+    Line::from(vec![
+        Span::raw(" ".repeat(TL_GUTTER as usize)),
+        Span::styled(clip(&detail, plot_w), app.styles.dim()),
+    ])
 }
 
 /// The start of the session's newest message, or "no messages".
