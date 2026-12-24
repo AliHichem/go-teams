@@ -1,11 +1,12 @@
 //! Shows the running omp sessions in two modes. The board view is the default:
-//! a top bar, a kanban row of state lanes, then three panes: agents, the
-//! selected session's conversation as chat, and the selected session's
-//! details. The list view has the session list on the left and the selected
-//! session's details and conversation on the right. Tab switches between them.
-//! Terminals narrower than [STACK_BELOW] stack the board panes. The feed is
-//! polled, so sessions appear and exit, and new transcript messages appear,
-//! without a restart.
+//! a top bar, then three panes: the selectable agents list (each session a
+//! card, the selected one with a green thick rounded border), the selected
+//! session's conversation as chat, and the selected session's details. The
+//! list view has the session list on the left and the selected session's
+//! details and conversation on the right. Tab switches between them. Terminals
+//! narrower than [STACK_BELOW] stack the board panes. The feed is polled, so
+//! sessions appear and exit, and new transcript messages appear, without a
+//! restart.
 
 mod avatar;
 mod kitty;
@@ -21,7 +22,6 @@ use ratatui::crossterm::event::{
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::Frame;
 
-use crate::board::{self, Column};
 use crate::feed::Feed;
 use crate::model::{self, Agent};
 use avatar::{Avatar, Placement};
@@ -32,8 +32,8 @@ pub const POLL_EVERY: Duration = Duration::from_millis(500);
 const MAX_LIST: i32 = 40;
 /// Board panes stack vertically narrower than this, columns.
 const STACK_BELOW: i32 = 100;
-/// Board agents pane width cap, columns.
-const AGENTS_W: i32 = 40;
+/// Board agents pane width cap, columns. The pane takes at most 40% of the width.
+const AGENTS_W: i32 = 56;
 /// Board session details pane width cap, columns.
 const SESSION_W: i32 = 36;
 const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [q] Quit";
@@ -111,6 +111,18 @@ impl Styles {
 
     pub(super) fn focus_border(self) -> Style {
         self.fg(6)
+    }
+
+    /// Border of an agent card: green and heavy when selected, dim otherwise.
+    pub(super) fn card_border(self, selected: bool) -> Style {
+        if !self.colour {
+            return Style::default();
+        }
+        if selected {
+            Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Indexed(8))
+        }
     }
 }
 
@@ -294,53 +306,19 @@ impl App {
         self.chat_back = clamp(self.chat_back as isize + dir, last + 1);
     }
 
-    /// Shifts the selection. In the list view only rows move. On the board,
-    /// rows move within the lane and columns skip empty lanes. A new selection
-    /// shows the newest messages again.
+    /// Shifts the selection by one agent (vertical keys, or horizontal keys
+    /// when the view has no columns). A new selection shows the newest messages
+    /// again.
     fn move_sel(&mut self, dc: isize, dr: isize) {
-        if !self.board_mode {
-            if dr != 0 {
-                self.sel = clamp(self.sel as isize + dr, self.agents.len());
-            }
+        let delta = if dr != 0 { dr } else { dc };
+        if delta == 0 {
             return;
         }
-        let cols = board::columns(&self.agents);
-        let Some((mut c, mut r)) = self.board_pos(&cols) else {
-            return;
-        };
-        if dc != 0 {
-            let mut next = c as isize + dc;
-            while next >= 0 && (next as usize) < cols.len() {
-                let n = cols[next as usize].agents.len();
-                if n > 0 {
-                    c = next as usize;
-                    r = r.min(n - 1);
-                    break;
-                }
-                next += dc;
-            }
-        }
-        if dr != 0 {
-            r = clamp(r as isize + dr, cols[c].agents.len());
-        }
-        let next_sel = cols[c].agents[r];
-        if self.sel != next_sel {
+        let next = clamp(self.sel as isize + delta, self.agents.len());
+        if next != self.sel {
             self.chat_back = 0;
         }
-        self.sel = next_sel;
-    }
-
-    /// The lane and row of the selected session, or None if the selection is
-    /// in no lane.
-    fn board_pos(&self, cols: &[Column]) -> Option<(usize, usize)> {
-        for (c, col) in cols.iter().enumerate() {
-            for (r, &i) in col.agents.iter().enumerate() {
-                if i == self.sel {
-                    return Some((c, r));
-                }
-            }
-        }
-        None
+        self.sel = next;
     }
 }
 
@@ -389,15 +367,20 @@ mod tests {
         app
     }
 
-    /// Draws the app into an off-screen terminal and returns its text lines.
-    fn render(app: &mut App, w: u16, h: u16) -> Vec<String> {
+    /// Draws the app into an off-screen terminal and returns its buffer.
+    fn render_buffer(app: &mut App, w: u16, h: u16) -> ratatui::buffer::Buffer {
         let backend = TestBackend::new(w, h);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        let buf = terminal.backend().buffer();
-        (0..h)
+        terminal.backend().buffer().clone()
+    }
+
+    /// Draws the app into an off-screen terminal and returns its text lines.
+    fn render(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let buf = render_buffer(app, w, h);
+        (0..buf.area.height)
             .map(|y| {
-                (0..w)
+                (0..buf.area.width)
                     .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(" "))
                     .collect::<String>()
             })
@@ -407,6 +390,18 @@ mod tests {
     /// The index of the first line whose text contains `sub`.
     fn line_of(lines: &[String], sub: &str) -> Option<usize> {
         lines.iter().position(|l| l.contains(sub))
+    }
+
+    /// The index of the first agent-card line containing `sub`. Card lines start
+    /// with the agents pane border and then the card border (`┃` selected, `│`
+    /// otherwise), unlike the chat and session panes which start with `││`.
+    fn card_line_of(lines: &[String], sub: &str) -> Option<usize> {
+        lines.iter().position(|l| {
+            let mut it = l.chars();
+            it.next() == Some('│')
+                && matches!(it.next(), Some('┃') | Some('│'))
+                && l.contains(sub)
+        })
     }
 
     /// Whether `placements` has `name`'s picture at (col, row) in a cols x rows block.
@@ -428,14 +423,14 @@ mod tests {
         let mut app = board_app();
         let lines = render(&mut app, 120, 40);
         for (dir, name) in [("mveek", "Review mveek"), ("jon", "Review jon"), ("lili", "Review lili")] {
-            let Some(row) = line_of(&lines, name) else {
+            let Some(row) = card_line_of(&lines, name) else {
                 panic!("{dir}: card line {name:?} not drawn");
             };
             assert!(
                 has_avatar(
                     app.placements(),
                     dir,
-                    1,
+                    2,
                     row as u16,
                     avatar::AVATAR_COLS as u16,
                     avatar::AVATAR_ROWS as u16
@@ -486,7 +481,7 @@ mod tests {
             }
             assert!(lines.iter().any(|l| l.contains("AGENTS [3]")), "width {w}: no top bar");
             assert!(
-                lines.iter().any(|l| l.contains("CONVERSATION: Review mveek <-> team")),
+                lines.iter().any(|l| l.contains("CONVERSATION: Review mveek")),
                 "width {w}: no chat header"
             );
             assert!(
@@ -501,17 +496,49 @@ mod tests {
                 lines.iter().any(|l| l.contains("Switch Pane")),
                 "width {w}: no hints"
             );
+            // The top bar is followed directly by the agents pane: no kanban lanes.
+            for l in &lines {
+                assert!(!l.contains("Working (1)"), "width {w}: kanban lane still drawn: {l:?}");
+                assert!(!l.contains("Waiting (1)"), "width {w}: kanban lane still drawn: {l:?}");
+                assert!(!l.contains("Idle (1)"), "width {w}: kanban lane still drawn: {l:?}");
+            }
+            assert!(
+                lines[1].starts_with("╭"),
+                "width {w}: row 1 is not the agents pane: {:?}",
+                lines[1]
+            );
         }
-        // The narrow layout collapses the kanban to one line of lane counts.
+    }
+
+    #[test]
+    fn agents_pane_is_wider() {
+        // 40% of the width, capped at AGENTS_W (56); the old cap was width/3 (40 at 120).
+        for (w, want) in [(120u16, 48usize), (145u16, 56), (100u16, 40)] {
+            let mut app = board_app();
+            let lines = render(&mut app, w, 40);
+            let chars: Vec<char> = lines[1].chars().collect();
+            let first = chars.iter().position(|&c| c == '╭').unwrap();
+            let end = chars.iter().position(|&c| c == '╮').unwrap();
+            assert_eq!(end - first + 1, want, "width {w}: first pane width");
+        }
+    }
+
+    #[test]
+    fn selected_agent_card_has_green_thick_rounded_border() {
         let mut app = board_app();
-        let narrow = render(&mut app, 90, 40);
-        assert!(narrow[1].contains("Working (1) · Waiting (1) · Idle (1)"));
-        // The wide layout draws a bordered lane per state.
-        let mut app = board_app();
-        let wide = render(&mut app, 120, 40);
-        assert!(wide.iter().any(|l| l.contains("Working (1)")));
-        assert!(wide.iter().any(|l| l.contains("Waiting (1)")));
-        assert!(wide.iter().any(|l| l.contains("Idle (1)")));
+        let buf = render_buffer(&mut app, 120, 40);
+        // Card 0 sits inside the agents pane (inner starts at col 1, row 2).
+        let tl = buf.cell((1, 2)).unwrap();
+        assert_eq!(tl.symbol(), "╭");
+        assert_eq!(tl.style().fg, Some(Color::Green));
+        assert!(tl.style().add_modifier.contains(Modifier::BOLD));
+        assert_eq!(buf.cell((2, 2)).unwrap().symbol(), "━");
+        assert_eq!(buf.cell((1, 3)).unwrap().symbol(), "┃");
+        // The next card's top-left corner is 5 rows down and is a thin, dim border.
+        let next = buf.cell((1, 7)).unwrap();
+        assert_eq!(next.symbol(), "╭");
+        assert_eq!(next.style().fg, Some(Color::Indexed(8)));
+        assert_eq!(buf.cell((2, 7)).unwrap().symbol(), "─");
     }
 
     #[test]
@@ -565,12 +592,16 @@ mod tests {
         app.scroll(-5);
         assert_eq!(app.chat_back, 0);
         app.chat_back = 1;
-        // Moving to the next lane resets the scroll position.
-        app.move_sel(1, 0);
+        // Moving to the next agent resets the scroll position.
+        app.move_sel(0, 1);
         assert_eq!(app.sel, 1);
         assert_eq!(app.chat_back, 0);
-        // Down stays in the lane; a one-agent lane keeps the selection.
+        // Selection is linear across agents, past state boundaries.
         app.move_sel(0, 1);
+        assert_eq!(app.sel, 2);
+        app.move_sel(0, -5);
+        assert_eq!(app.sel, 0);
+        app.move_sel(1, 0);
         assert_eq!(app.sel, 1);
     }
 
@@ -624,7 +655,7 @@ mod tests {
     fn half_blocks_draw_when_kitty_is_off() {
         let mut app = board_app();
         let lines = render(&mut app, 120, 40);
-        let row = line_of(&lines, "Review mveek").unwrap();
+        let row = card_line_of(&lines, "Review mveek").unwrap();
         // The 4x2 avatar occupies the first 4 content cells of the card rows.
         assert!(lines[row].contains('▀'));
         assert!(lines[row + 1].contains('▀'));

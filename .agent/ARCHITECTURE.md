@@ -11,9 +11,8 @@ Single-process Rust terminal UI. Ratatui/crossterm runs the event loop in `src/t
 - **`feed.rs`** each `poll` rescans processes and reads new transcript lines; `live()` returns the sessions. It owns the transcript records in an `Rc<Vec<Record>>`: it clears the previous poll's sessions before reading, so appends happen in place.
 - **`model.rs`** `fold` turns live sessions into `Agent`s: keyed by session ID or `pid:<n>`, named by title or cwd base.
 - **`status.rs`** classifies an agent's state (working / waiting / idle) from its newest transcript turn.
-- **`board.rs`** groups agents into state lanes.
 - **`tui/mod.rs`** `App` state, key handling, 500 ms poll loop, `run`. Board view is the default, list view on Tab.
-- **`tui/view.rs`** board and list views: top bar, kanban lanes, agents pane, chat bubbles, session details.
+- **`tui/view.rs`** board and list views: top bar, selectable agent cards (selected card has a green thick rounded border), chat bubbles, session details.
 - **`tui/text.rs`** clipping, one-line collapsing, previews, timestamps, word wrap, FNV-1a.
 - **`tui/avatar.rs`** embedded DiceBear PNGs (same files as Go), rounded corners, cell placement, half-block fallback.
 - **`tui/kitty.rs`** Kitty detection and graphics protocol: environment check (`TERM`, `TERM_PROGRAM`, `LC_TERMINAL`, `KITTY_WINDOW_ID`, `GHOSTTY_RESOURCES_DIR`, `GO_TEAMS_IMAGES=kitty`, tmux/screen handling), then a runtime Kitty graphics query when the environment names neither kitty nor Ghostty; one raw RGBA upload per picture (`a=t,f=32`), direct placement (`a=p`) after each draw, per-ID cleanup on exit.

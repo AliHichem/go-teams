@@ -11,6 +11,13 @@ Rust is the main implementation at the repo root (Cargo package `go-teams`). The
 - Chosen: the Rust crate lives at the repo root and `just build` / `just run` / `just check` are Rust. The Go module moved to `archive/go/`.
 - Rejected: keeping Rust under `rust/` with `rs-` prefixed recipes; Rust is now the primary implementation, so the default names belong to it.
 
+## Board view changes after the port
+- On request, the three kanban lanes at the top of the board view were removed (`src/board.rs` deleted, no callers left); the top bar is followed directly by the three panes.
+- Each agent is now a card with its own rounded border (avatar, name, state badge, newest message). The selected card has a green thick rounded border (heavy `━`/`┃` corners with `╭╮╰╯`, `Color::Green` + bold) and the card list is windowed so the selected card stays visible.
+- Selection is a flat list over `agents` (up/down/k/j, left/right/h/l also step one agent); there are no lane transitions any more.
+- The agents pane is wider: `min(AGENTS_W, width * 2 / 5)` columns with `AGENTS_W = 56` (was `min(40, width / 3)`), so 48 columns at 120 and 56 at 145.
+- Rejected: keeping the kanban lanes and only restyling the selection; the request was to remove the top three panes and make the agents pane the selectable list.
+
 ## Rendering parity with Go
 - The Rust view reproduces Go's lipgloss geometry: each pane is a bordered box of the exact w x h, content clipped to the inner area, and chat bubbles wrap at `bw - 4` columns inside a `bw`-wide rounded box (right-aligned for the agent's own messages, left for others). The `bw - 4` comes from lipgloss v1.1.0: `Width(bw-2)` wraps at `width - leftPadding - rightPadding`, and the bubble has 1 cell of padding on each side.
 - Verified by dumping Go `app.View()` and the Rust `TestBackend` buffer for the same fixed agents and records: board 120x40, board 90x40 (stacked), board with selection moved, board with chat focus, and list 120x30. After normalising the live top-bar clock and trailing blank padding, all 195 lines matched. FNV-1a hashes, sender colours and `cellbuf.Wrap` outputs also matched.

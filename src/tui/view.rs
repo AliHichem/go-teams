@@ -1,12 +1,13 @@
-//! Rendering for the two views. The board view is the default: a top bar, a
-//! kanban row of state lanes, then three panes: agents, the selected
-//! session's conversation as chat, and the selected session's details. The
-//! list view has the session list on the left and the selected session's
-//! details and conversation on the right.
+//! Rendering for the two views. The board view is the default: a top bar, the
+//! agents pane (each agent a selectable card, the selected one with a green
+//! thick rounded border), the selected session's conversation as chat, and the
+//! selected session's details. The list view has the session list on the left
+//! and the selected session's details and conversation on the right.
 
 use chrono::Local;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::Frame;
@@ -18,7 +19,6 @@ use super::text::{
     clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap,
 };
 use super::{App, AGENTS_W, HINTS_BOARD, HINTS_CHAT, MAX_LIST, SESSION_W, STACK_BELOW};
-use crate::board::{self, Column};
 use crate::model::Agent;
 use crate::sessions::Record;
 use crate::status::State;
@@ -26,6 +26,22 @@ use crate::status::State;
 /// Colours a sender's name and bubble border take. A name keeps its colour
 /// across runs.
 const NAME_COLOURS: [u8; 12] = [2, 3, 4, 5, 6, 1, 9, 10, 11, 12, 13, 14];
+
+/// Height of one agent card in the agents pane: three content rows inside a
+/// rounded border.
+const CARD_H: i32 = 5;
+
+/// The selected agent card's border: rounded corners with heavy strokes.
+const THICK_ROUNDED: border::Set = border::Set {
+    top_left: "╭",
+    top_right: "╮",
+    bottom_left: "╰",
+    bottom_right: "╯",
+    vertical_left: "┃",
+    vertical_right: "┃",
+    horizontal_top: "━",
+    horizontal_bottom: "━",
+};
 
 /// Renders the app's current view into `frame` and returns the avatar
 /// placements of the frame.
@@ -38,33 +54,26 @@ pub(super) fn render(app: &App, frame: &mut Frame) -> Vec<Placement> {
     }
 }
 
-/// Draws the top bar, the kanban row, the three panes, the error line when
-/// there is one, and the key hints. Also returns the agent pictures.
+/// Draws the top bar, the three panes, the error line when there is one, and
+/// the key hints. Also returns the agent pictures.
 fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     let width = frame.area().width as i32;
     let height = frame.area().height as i32;
     if width == 0 || height == 0 {
         return Vec::new();
     }
-    let stacked = width < STACK_BELOW;
-    let mut kanban_h = (height / 5).max(5);
-    if stacked {
-        kanban_h = 1;
-    }
     let err_h = if app.err.is_some() { 1 } else { 0 };
-    let body_h = (height - kanban_h - 2 - err_h).max(6); // top bar and hints take two lines
-    let top = 1 + kanban_h; // the top bar is one line
+    let body_h = (height - 2 - err_h).max(6); // top bar and hints take two lines
 
     draw_line(frame, rect(0, 0, width, 1), top_bar(app));
-    let mut placements = kanban(app, frame, 1, kanban_h);
-    placements.extend(body(app, frame, top, body_h));
+    let placements = body(app, frame, 1, body_h);
     if let Some(err) = &app.err {
-        draw_line(frame, rect(0, top + body_h, width, 1), err_line(app, err, width));
+        draw_line(frame, rect(0, 1 + body_h, width, 1), err_line(app, err, width));
     }
     let hints = if app.chat_focus { HINTS_CHAT } else { HINTS_BOARD };
     draw_line(
         frame,
-        rect(0, top + body_h + err_h, width, 1),
+        rect(0, 1 + body_h + err_h, width, 1),
         Line::from(clip(hints, width)),
     );
     placements
@@ -78,126 +87,18 @@ fn top_bar(app: &App) -> Line<'static> {
     ])
 }
 
-/// Draws one pane per lane, h lines tall. In a stacked layout (h == 1) it is
-/// one line of lane counts.
-fn kanban(app: &App, frame: &mut Frame, y0: i32, h: i32) -> Vec<Placement> {
-    let width = frame.area().width as i32;
-    let cols = board::columns(&app.agents);
-    if h == 1 {
-        let parts: Vec<String> = cols
-            .iter()
-            .map(|c| format!("{} ({})", lane_label(c.state), c.agents.len()))
-            .collect();
-        draw_line(frame, rect(0, y0, width, 1), Line::from(clip(&parts.join(" · "), width)));
-        return Vec::new();
-    }
-    let (sel_c, sel_r) = match app.board_pos(&cols) {
-        Some((c, r)) => (Some(c), r as i32),
-        None => (None, -1),
-    };
-    let n = cols.len().max(1) as i32;
-    let lane_w = (width / n).max(4);
-    let mut imgs = Vec::new();
-    let mut x = 0;
-    for (c, col) in cols.iter().enumerate() {
-        let w = if c == cols.len() - 1 {
-            width - lane_w * (n - 1)
-        } else {
-            lane_w
-        };
-        let sel = if Some(c) == sel_c { sel_r } else { -1 };
-        let header = Line::from(Span::styled(
-            format!("{} ({})", lane_label(col.state), col.agents.len()),
-            app.styles.bold(),
-        ));
-        let (cards, dirs) = cards(app, col, sel, w - 2, h - 3);
-        let mut rows = Vec::with_capacity(1 + cards.len());
-        rows.push(header);
-        rows.extend(cards);
-        draw_pane(frame, x, y0, w, h, app.styles.border(), rows);
-        let slots: Vec<Slot> = dirs
-            .into_iter()
-            .enumerate()
-            .map(|(i, name)| Slot {
-                name,
-                x: 0,
-                y: 1 + i as i32,
-                cols: MINI_AVATAR_COLS,
-                rows: MINI_AVATAR_ROWS,
-            })
-            .collect();
-        imgs.extend(avatar::place(&slots, x, y0, w, h, &app.pics));
-        x += w;
-    }
-    imgs
-}
-
-/// The lane's session rows and their worktree dirs, windowed so the row
-/// `sel` (an index into the lane, -1 for none) stays visible. Each row leaves
-/// room at its left for the agent's picture.
-fn cards(app: &App, col: &Column, sel: i32, w: i32, h: i32) -> (Vec<Line<'static>>, Vec<String>) {
-    if h <= 0 {
-        return (Vec::new(), Vec::new());
-    }
-    let start = if sel >= h { (sel - h + 1) as usize } else { 0 };
-    let end = (start + h as usize).min(col.agents.len());
-    if start >= end {
-        return (Vec::new(), Vec::new());
-    }
-    let pad = " ".repeat(MINI_AVATAR_COLS as usize + 1); // the picture's cells, then a space
-    let mut rows = Vec::with_capacity(end - start);
-    let mut dirs = Vec::with_capacity(end - start);
-    for i in start..end {
-        let ag = &app.agents[col.agents[i]];
-        let row = clip(
-            &format!("{:<7} {}", ag.pid, ag.dir()),
-            w - pad.len() as i32,
-        );
-        let mut spans = vec![Span::raw(pad.clone())];
-        if i as i32 == sel {
-            spans.push(Span::styled(row, app.styles.sel()));
-        } else {
-            spans.push(Span::raw(row));
-        }
-        rows.push(Line::from(spans));
-        dirs.push(ag.dir().to_string());
-    }
-    (rows, dirs)
-}
-
 /// Draws the agents, conversation and session panes in h lines, starting at
 /// line `top`: side by side, or stacked when the terminal is narrow. Also
 /// returns the agent and conversation pictures.
 fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
     let width = frame.area().width as i32;
     let (agent_w, agents_h) = agents_pane(app, width, h);
-    let agent_slots: Vec<Slot> = app
-        .agents
-        .iter()
-        .enumerate()
-        .map(|(k, ag)| Slot {
-            name: ag.dir().to_string(),
-            x: 0,
-            y: 3 * k as i32,
-            cols: AVATAR_COLS,
-            rows: AVATAR_ROWS,
-        })
-        .collect();
     let mut imgs = Vec::new();
     if width < STACK_BELOW {
         // The conversation keeps at least 10 lines; agents and session yield first.
         let sess_h = 9.min(h / 4);
         let chat_h = h - agents_h - sess_h;
-        draw_pane(
-            frame,
-            0,
-            top,
-            width,
-            agents_h,
-            app.styles.border(),
-            agent_rows(app, width - 2, agents_h - 2),
-        );
-        imgs.extend(avatar::place(&agent_slots, 0, top, width, agents_h, &app.pics));
+        imgs.extend(agent_pane(app, frame, 0, top, width, agents_h));
         let chat_slots = chat_pane(app, frame, 0, top + agents_h, width, chat_h);
         imgs.extend(avatar::place(&chat_slots, 0, top + agents_h, width, chat_h, &app.pics));
         draw_pane(
@@ -213,16 +114,7 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
     }
     let right_w = SESSION_W.min(width / 3);
     let mid_w = width - agent_w - right_w;
-    draw_pane(
-        frame,
-        0,
-        top,
-        agent_w,
-        agents_h,
-        app.styles.border(),
-        agent_rows(app, agent_w - 2, agents_h - 2),
-    );
-    imgs.extend(avatar::place(&agent_slots, 0, top, agent_w, agents_h, &app.pics));
+    imgs.extend(agent_pane(app, frame, 0, top, agent_w, agents_h));
     let chat_slots = chat_pane(app, frame, agent_w, top, mid_w, h);
     imgs.extend(avatar::place(&chat_slots, agent_w, top, mid_w, h, &app.pics));
     draw_pane(
@@ -238,51 +130,107 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
 }
 
 /// The width and height of the agents pane in a board body h lines tall.
-/// Stacked, it takes its rows and at most 40% of the body.
+/// Wide terminals cap it at 40% of the width and AGENTS_W columns; stacked,
+/// it takes its cards' rows and at most half of the body.
 fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
     if width < STACK_BELOW {
-        return (width, (3 * app.agents.len() as i32 + 2).min(h * 4 / 10));
+        let cards_h = CARD_H * app.agents.len() as i32 + 2;
+        return (width, cards_h.min(h / 2).max(3));
     }
-    (AGENTS_W.min(width / 3), h)
+    (AGENTS_W.min(width * 2 / 5), h)
 }
 
-/// One 3-line card per session: avatar and name, the state badge, and the
-/// newest message. The selected session's card is marked.
-fn agent_rows(app: &App, w: i32, room: i32) -> Vec<Line<'static>> {
-    let pad_n = (AVATAR_COLS + 1) as usize;
-    let pad = " ".repeat(pad_n);
-    let mut rows: Vec<Line<'static>> = Vec::with_capacity(3 * app.agents.len());
-    for (i, ag) in app.agents.iter().enumerate() {
-        let selected = i == app.sel;
-        let head_prefix = format!("{pad}{}", ag.name);
-        let full = if selected {
-            clip(&format!("{head_prefix} <-- SELECTED"), w)
-        } else {
-            clip(&head_prefix, w)
-        };
-        let mut spans = Vec::new();
-        if full.len() <= head_prefix.len() {
-            spans.push(Span::styled(full, app.styles.bold()));
-        } else {
-            let (head, marker) = full.split_at(head_prefix.len());
-            spans.push(Span::styled(head.to_string(), app.styles.bold()));
-            spans.push(Span::styled(marker.to_string(), app.styles.err()));
-        }
-        rows.push(Line::from(spans));
+/// Draws the bordered agents pane at (x, y), w x h, with one card per agent,
+/// and returns the cards' avatar placements.
+fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Placement> {
+    let area = rect(x, y, w, h).intersection(frame.area());
+    if area.is_empty() {
+        return Vec::new();
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(app.styles.border());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    agent_cards(app, frame, inner)
+}
 
-        let mut badge_spans = vec![Span::raw(pad.clone())];
-        let label = clip(&badge(ag.state), w - pad_n as i32);
+/// One card per session inside the agents pane's inner area: avatar and name,
+/// the state badge, and the newest message, inside a rounded border. The
+/// selected card has a green thick rounded border. Cards are windowed so the
+/// selected one stays visible.
+fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
+    if area.is_empty() {
+        return Vec::new();
+    }
+    if app.agents.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                clip("no sessions yet", area.width as i32),
+                app.styles.dim(),
+            ))),
+            area,
+        );
+        return Vec::new();
+    }
+    let card_w = area.width as i32;
+    let visible = ((area.height as i32) / CARD_H).max(1) as usize;
+    let start = if app.sel >= visible { app.sel - visible + 1 } else { 0 };
+    let end = (start + visible).min(app.agents.len());
+    let mut imgs = Vec::new();
+    for (n, i) in (start..end).enumerate() {
+        let y = area.y as i32 + n as i32 * CARD_H;
+        if y + CARD_H > area.y as i32 + area.height as i32 {
+            break;
+        }
+        let ag = &app.agents[i];
+        let selected = i == app.sel;
+        let card = rect(area.x as i32, y, card_w, CARD_H);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_set(if selected { THICK_ROUNDED } else { border::ROUNDED })
+            .border_style(app.styles.card_border(selected));
+        let inner = block.inner(card);
+        frame.render_widget(block, card);
+        if inner.width == 0 {
+            continue;
+        }
+        let w = inner.width as i32;
+        let pad = " ".repeat(AVATAR_COLS as usize + 1);
+        let name = clip(&format!("{pad}{}", ag.name), w);
+        let label = clip(&badge(ag.state), w - pad.len() as i32);
+        let mut badge_spans = vec![Span::raw(clip(&pad, w))];
         if !label.is_empty() {
             badge_spans.push(Span::styled(label, badge_style(app, ag.state)));
         }
-        rows.push(Line::from(badge_spans));
-
-        rows.push(Line::from(clip(
-            &format!("{pad}↳ {}", last_text(ag)),
-            w,
-        )));
+        let last = clip(&format!("{pad}↳ {}", last_text(ag)), w);
+        let rows = vec![
+            Line::from(Span::styled(name, app.styles.bold())),
+            Line::from(badge_spans),
+            Line::from(last),
+        ];
+        frame.render_widget(Paragraph::new(rows), inner);
+        let slot = Slot {
+            name: ag.dir().to_string(),
+            x: 0,
+            y: 0,
+            cols: AVATAR_COLS,
+            rows: AVATAR_ROWS,
+        };
+        imgs.extend(avatar::place(
+            &[slot],
+            card.x as i32,
+            card.y as i32,
+            card.width as i32,
+            card.height as i32,
+            &app.pics,
+        ));
     }
-    fit(rows, room)
+    imgs
 }
 
 /// The start of the session's newest message, or "no messages".
@@ -658,15 +606,6 @@ fn fit(mut rows: Vec<Line<'static>>, n: i32) -> Vec<Line<'static>> {
         rows.truncate(n);
     }
     rows
-}
-
-/// The kanban header of a lane.
-fn lane_label(lane: State) -> &'static str {
-    match lane {
-        State::Working => "Working",
-        State::Waiting => "Waiting",
-        State::Idle => "Idle",
-    }
 }
 
 /// Draws one line of text in `area`, clipped at the area's edges.

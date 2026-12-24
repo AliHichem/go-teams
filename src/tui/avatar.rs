@@ -12,7 +12,7 @@ use ratatui::style::{Color, Style};
 use ratatui::widgets::Widget;
 
 /// Picture sizes in cells. An agent's card shows the large picture; chat
-/// bubbles and kanban cards show the same pictures at the small size.
+/// bubbles show the same pictures at the small size.
 pub const AVATAR_COLS: i32 = 4;
 pub const AVATAR_ROWS: i32 = 2;
 pub const MINI_AVATAR_COLS: i32 = 2;

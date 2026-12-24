@@ -9,12 +9,11 @@ SOURCES | .agent/context/SOURCES.md (process scan, transcripts, peers registry, 
 MIGRATION | .agent/context/MIGRATION-PEERS.md (decisions, steps) ; only when replacing the process scan with the peers registry
 MODEL | src/model.rs (fold: agent keys, names)
 STATE | src/status.rs (working / waiting / idle)
-LANES | src/board.rs
-TUI | src/tui/mod.rs package doc (state, keys, poll loop, run) ; then src/tui/view.rs for layout and drawing
+TUI | src/tui/mod.rs package doc (state, keys, poll loop, run) ; then src/tui/view.rs for layout, agent cards, chat and details
 TEXT | src/tui/text.rs (clip, one_line, preview, stamp, wrap, fnv1a)
 AVATARS | src/tui/avatars/README.md ; placement in src/tui/avatar.rs
 KITTY | src/tui/kitty.rs (env detection, runtime Kitty query, upload, placement, cleanup)
 DECISIONS | .agent/context/RUST.md (stack, layout parity, Kitty placement, fallbacks, colour policy)
-TESTS | src/**/*.rs `#[cfg(test)]` modules: tail, status, discover, board, text, kitty, tui
+TESTS | src/**/*.rs `#[cfg(test)]` modules: tail, status, discover, text, kitty, tui
 ARCHIVE | archive/go/ (original Go module: cmd/, internal/, go.mod, go.sum; not built by default)
 NOTES | README.md is a title only; nothing to route
