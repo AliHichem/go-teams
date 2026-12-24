@@ -275,10 +275,13 @@ impl Writer {
         Ok(())
     }
 
-    /// Whether the last placement set is still valid; call it on a terminal
-    /// resize so the pictures are written again.
+    /// Forgets placements and uploads; call it on a terminal resize. Hosts
+    /// drop both on resize, so the next frame must re-upload the picture
+    /// data (`a=t`) as well as re-place it (`a=p`): placing an image ID the
+    /// host no longer has draws nothing, which read as vanishing avatars.
     pub fn forget(&mut self) {
         self.last.clear();
+        self.ids.clear();
     }
 
     /// Deletes every picture uploaded by this process from the terminal.
