@@ -160,9 +160,10 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
 }
 
 /// One card per session inside the agents pane's inner area: avatar and name,
-/// the state badge, and the newest message, inside a rounded border. The
-/// selected card has a green thick rounded border. Cards are windowed so the
-/// selected one stays visible.
+/// the state badge, and the newest message. Only the selected card is
+/// bordered, with a green thick rounded border around everything; the other
+/// cards keep the same inset geometry but draw no border. Cards are windowed
+/// so the selected one stays visible.
 fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
     if area.is_empty() {
         return Vec::new();
@@ -192,10 +193,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
         let card = rect(area.x as i32, y, card_w, CARD_H);
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_set(if selected { THICK_ROUNDED } else { border::ROUNDED })
-            .border_style(app.styles.card_border(selected));
+            .border_set(THICK_ROUNDED)
+            .border_style(app.styles.card_border());
+        // The inset is the card's content area either way, so avatar and text
+        // keep their positions when the selection (and its border) moves.
         let inner = block.inner(card);
-        frame.render_widget(block, card);
+        if selected {
+            frame.render_widget(block, card);
+        }
         if inner.width == 0 {
             continue;
         }

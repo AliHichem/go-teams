@@ -113,16 +113,12 @@ impl Styles {
         self.fg(6)
     }
 
-    /// Border of an agent card: green and heavy when selected, dim otherwise.
-    pub(super) fn card_border(self, selected: bool) -> Style {
+    /// Border of the selected agent card: green and heavy.
+    pub(super) fn card_border(self) -> Style {
         if !self.colour {
             return Style::default();
         }
-        if selected {
-            Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::Indexed(8))
-        }
+        Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
     }
 }
 
@@ -393,13 +389,14 @@ mod tests {
     }
 
     /// The index of the first agent-card line containing `sub`. Card lines start
-    /// with the agents pane border and then the card border (`┃` selected, `│`
-    /// otherwise), unlike the chat and session panes which start with `││`.
+    /// with the agents pane border and then the card border (`┃` selected) or
+    /// its blank inset margin (unselected, borderless), unlike the chat and
+    /// session panes whose text starts right after their border.
     fn card_line_of(lines: &[String], sub: &str) -> Option<usize> {
         lines.iter().position(|l| {
             let mut it = l.chars();
             it.next() == Some('│')
-                && matches!(it.next(), Some('┃') | Some('│'))
+                && matches!(it.next(), Some('┃') | Some(' '))
                 && l.contains(sub)
         })
     }
@@ -534,11 +531,12 @@ mod tests {
         assert!(tl.style().add_modifier.contains(Modifier::BOLD));
         assert_eq!(buf.cell((2, 2)).unwrap().symbol(), "━");
         assert_eq!(buf.cell((1, 3)).unwrap().symbol(), "┃");
-        // The next card's top-left corner is 5 rows down and is a thin, dim border.
-        let next = buf.cell((1, 7)).unwrap();
-        assert_eq!(next.symbol(), "╭");
-        assert_eq!(next.style().fg, Some(Color::Indexed(8)));
-        assert_eq!(buf.cell((2, 7)).unwrap().symbol(), "─");
+        // The next card, 5 rows down, has no border at all: the cells where
+        // its top edge and left stroke would be are blank.
+        assert_eq!(buf.cell((1, 7)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((2, 7)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((1, 8)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((1, 11)).unwrap().symbol(), " ");
     }
 
     #[test]
