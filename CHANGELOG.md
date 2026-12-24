@@ -6,6 +6,23 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
+### Added
+
+- Process-scan discovery: live omp sessions come from scanning `/proc`
+  (replacing the deprecated shared work-log input), with transcripts
+  resolved through omp's terminal map and a `--restore` argv fallback.
+- `justfile` with `build` / `run` / `check` recipes.
+- Agent context files (`.agent/` routing index) and the rule that
+  architecture decisions update them in the same change.
+
+### Fixed
+
+- Live agent names and avatars follow the process scan instead of the
+  old roster; Kitty images forced on kitty/Ghostty and re-uploaded on
+  resize.
+
 ## [0.1.0] - 2026-12-23
 
 Go prototype: the board layout and live tailing that every later release

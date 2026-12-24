@@ -12,7 +12,7 @@ Single-process terminal UI. Bubble Tea runs the event loop. `feed` polls the inp
 - **`internal/model`** `Fold` turns live sessions into `Agent`s: keyed by session ID or `pid:<n>`, named by title or cwd base.
 - **`internal/status`** classifies an agent's state (working / waiting / idle) from its newest transcript turn.
 - **`internal/board`** groups agents into state lanes.
-- **`internal/tui`** views (board default, list on Tab), panes, chat bubbles, avatars, colours. Pictures use the Kitty graphics protocol when the host is kitty or Ghostty (TERM, TERM_PROGRAM or LC_TERMINAL), otherwise Bubble Tea's auto-detection. `GO_TEAMS_IMAGES=kitty` forces Kitty, e.g. in a container that drops the host name.
+- **`internal/tui`** views (board default, list on Tab), panes, chat bubbles, avatars, colours. Pictures use the Kitty graphics protocol when the host is kitty or Ghostty (TERM, TERM_PROGRAM, LC_TERMINAL, or KITTY_WINDOW_ID / GHOSTTY_RESOURCES_DIR), otherwise Bubble Tea's auto-detection. `GO_TEAMS_IMAGES=kitty` forces Kitty as a last resort.
 
 ## Data flow
 

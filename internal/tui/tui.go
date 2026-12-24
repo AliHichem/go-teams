@@ -62,18 +62,22 @@ func Run(f *feed.Feed) error {
 }
 
 // useKitty reports whether the Kitty graphics protocol is forced. GO_TEAMS_IMAGES=kitty
-// forces it; use it when the host's name is lost, as in a container where TERM is
-// "xterm" and TERM_PROGRAM is empty. Otherwise Kitty is forced when the host is kitty
-// or Ghostty. Bubble Tea's auto-detection draws half blocks when the Kitty query goes
-// unanswered, as in TUIOS panes. TUIOS panes inherit TERM_PROGRAM from the host
-// terminal. Inside tmux or GNU screen the outer terminal isn't the one we talk to,
-// so detection stays automatic.
+// forces it; use it only as a last resort. Otherwise Kitty is forced when the host is
+// kitty or Ghostty, told by TERM, TERM_PROGRAM, LC_TERMINAL, or the window variables
+// kitty and Ghostty set in every shell (KITTY_WINDOW_ID, GHOSTTY_RESOURCES_DIR). The
+// window variables survive a TERM override, as in ssh sessions. Bubble Tea's
+// auto-detection draws half blocks when the Kitty query goes unanswered, as in TUIOS
+// panes. TUIOS panes inherit TERM_PROGRAM from the host terminal. Inside tmux or GNU
+// screen the outer terminal isn't the one we talk to, so detection stays automatic.
 func useKitty() bool {
 	if os.Getenv("GO_TEAMS_IMAGES") == "kitty" {
 		return true
 	}
 	if os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
 		return false
+	}
+	if os.Getenv("KITTY_WINDOW_ID") != "" || os.Getenv("GHOSTTY_RESOURCES_DIR") != "" {
+		return true
 	}
 	name := strings.ToLower(os.Getenv("TERM") + " " + os.Getenv("TERM_PROGRAM") + " " + os.Getenv("LC_TERMINAL"))
 	return strings.Contains(name, "kitty") || strings.Contains(name, "ghostty")
