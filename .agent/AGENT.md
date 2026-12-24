@@ -18,3 +18,14 @@ Read-only Go terminal UI (Bubble Tea v2, lipgloss) showing agent team state. Mod
 - No commits unless the task asks for one.
 - Comments: keep them accurate when the code they describe changes.
 - Clean cutover when replacing code: migrate every caller, delete obsolete code, flags and docs. No shims.
+
+**Context maintenance**
+
+- A decision that changes architecture, data sources, packages, flags, lanes or the state model updates the affected `.agent/` files in the same change:
+  - `ARCHITECTURE.md`: packages and data flow.
+  - `ROUTING.md`: rows for moved, new or deleted files.
+  - `CONVENTIONS.md`: new or changed conventions.
+  - `context/*.md`: resolve or record open decisions, and tick completed migration steps.
+- Record the decision and the rejected alternatives in the matching `context/` file, not in chat or code comments.
+- Keep each file to facts a fresh agent needs. Delete what the change made obsolete.
+- A context file that contradicts the code is a bug: fix the file in the same change.
