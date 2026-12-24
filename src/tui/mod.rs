@@ -105,6 +105,27 @@ impl Styles {
         self.fg(6)
     }
 
+    /// Solid fill background in indexed colour `c` (timeline cards).
+    pub(super) fn fill(self, c: u8) -> Style {
+        if self.colour {
+            Style::default().bg(Color::Indexed(c))
+        } else {
+            Style::default()
+        }
+    }
+
+    /// Black bold text on an indexed-colour fill (timeline card text).
+    pub(super) fn fill_text(self, c: u8) -> Style {
+        if self.colour {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Indexed(c))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        }
+    }
+
     /// Selection bar of the selected agent card: green and heavy.
     pub(super) fn selection_bar(self) -> Style {
         if !self.colour {
@@ -640,8 +661,7 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains('┬')), "no axis ticks");
         // Lanes are rounded cards: corners, gridlines, and the model, the
         // newest record and the legend inside/next to the card.
-        assert!(lines.iter().any(|l| l.contains('╭') && l.contains('╮')), "no card top edge");
-        assert!(lines.iter().any(|l| l.contains('╰') && l.contains('╯')), "no card bottom edge");
+        assert!(lines.iter().any(|l| l.contains('◖') && l.contains('◗')), "no pill caps");
         assert!(lines.iter().any(|l| l.contains('┆')), "no gridlines");
         assert!(
             lines.iter().any(|l| l.contains("claude-haiku-5-5")),
@@ -649,7 +669,34 @@ mod tests {
         );
         assert!(lines.iter().any(|l| l.contains("mveek")), "no mveek lane");
         assert!(lines.iter().any(|l| l.contains("jon")), "no jon lane");
-        assert!(lines.iter().any(|l| l.contains("idle track")), "no legend");
+        assert!(lines.iter().any(|l| l.contains("active share")), "no legend");
+        // Pills are solid-filled in the agent's colour — but only up to
+        // the last activity: nothing filled after the right cap.
+        let buf = render_buffer(&mut app, 120, 40);
+        let fill_c = view::sender_colour("mveek");
+        assert!(
+            (0..40u16).any(|y| (0..120u16).any(|x| buf
+                .cell((x, y))
+                .map(|c| c.style().bg)
+                == Some(Some(Color::Indexed(fill_c))))),
+            "no filled card cells"
+        );
+        let lane_row = lines
+            .iter()
+            .position(|l| l.contains("mveek") && l.contains('◖'))
+            .unwrap() as u16;
+        let xb = view::tl_pos(now - Duration::from_secs(60), now - Duration::from_secs(600), now, 104);
+        let cap_x = 1u16 + 14 + xb as u16; // pane border + gutter + plot position
+        assert_eq!(buf.cell((cap_x, lane_row)).unwrap().symbol(), "◗");
+        assert!(
+            (cap_x + 1..119u16).all(|x| buf.cell((x, lane_row)).unwrap().style().bg
+                != Some(Color::Indexed(fill_c))),
+            "fill colour leaks past the pill end"
+        );
+        assert!(
+            buf.cell((119, lane_row)).unwrap().style().bg != Some(Color::Indexed(fill_c)),
+            "fill colour at the pane's right edge"
+        );
         // Position mapping clamps and hits the ends.
         let (t0, t1) = (now - Duration::from_secs(600), now);
         assert_eq!(view::tl_pos(t0, t0, t1, 101), 0);
@@ -670,9 +717,9 @@ mod tests {
         assert!(!thumb_on(&buf, 47, 1, 38), "agents thumb without overflow");
         assert!(!thumb_on(&buf, 119, 28, 38), "timeline thumb without overflow");
 
-        // Ten agents overflow the agents pane (visible cards < 10) and the
-        // timeline (8 lanes shown).
-        for i in 0..7 {
+        // Fifteen agents overflow the agents pane (visible cards < 15) and
+        // the timeline (10 lanes shown at this height).
+        for i in 0..12 {
             app.agents.push(agent(
                 &format!("Extra {i}"),
                 &format!("sx{i}"),

@@ -342,10 +342,10 @@ const TL_GUTTER: i32 = 14;
 /// selection like the agent cards.
 const TL_MAX_LANES: i32 = 12;
 
-/// Height of the timeline pane: three rows per lane (a rounded activity
-/// card) plus axis and legend, up to three fifths of the screen.
+/// Height of the timeline pane: two rows per lane (pill plus model name
+/// underneath) plus axis and legend, up to three fifths of the screen.
 fn timeline_height(app: &App, frame_h: i32) -> i32 {
-    let want = (app.agents.len() as i32).min(TL_MAX_LANES) * 3 + 4;
+    let want = (app.agents.len() as i32).min(TL_MAX_LANES) * 2 + 4;
     want.min((frame_h * 3 / 5).max(3))
 }
 
@@ -473,16 +473,16 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         Span::raw(" ".repeat(TL_GUTTER as usize)),
         Span::styled(axis_text, app.styles.dim()),
     ]));
-    // Rows left under the axis: each lane is a three-row card, and the last
-    // row is the legend.
-    let lane_room = ((inner.height as i32 - 2).max(0) / 3) as usize;
+    // Rows left under the axis: each lane is two rows (pill, model name),
+    // and the last row is the legend.
+    let lane_room = ((inner.height as i32 - 2).max(0) / 2) as usize;
     let (lanes, lane_start, lane_visible) = timeline_lanes(app, plot_w, range, lane_room);
     for line in lanes {
         rows.push(line);
     }
     rows.push(Line::from(Span::styled(
         clip(
-            "● user  ◆ assistant  ▲ toolResult  ━ active  ─ idle track",
+            "● user  ◆ assistant  ▲ toolResult  (pill = used time, % = active share of start..now)",
             inner.width as i32,
         ),
         app.styles.dim(),
@@ -501,11 +501,13 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
     );
 }
 
-/// One rounded activity card (three rows) per visible agent, windowed
-/// around the selection: a top edge carrying the record markers, a middle
-/// row with the state icon, model, newest record and active duration, and
-/// a bottom edge. The card spans the agent's start..last-activity on a
-/// faint track with gridlines at the axis quarters.
+/// One thin pill per visible agent, windowed around the selection: the
+/// pill spans start..last-activity only, solid-filled in the agent's
+/// colour, capped with semicircles, carrying the record markers and a
+/// white percentage badge (active time as a share of start..now). After
+/// the pill only the faint track continues to now, so unused time is
+/// never coloured. The LLM model name sits on the row underneath,
+/// aligned with the pill's start.
 fn timeline_lanes(
     app: &App,
     plot_w: i32,
@@ -553,80 +555,78 @@ fn timeline_lanes(
         };
         let xa = tl_pos(start_t, t0, t1, plot_w);
         let xb = tl_pos(last_t, t0, t1, plot_w).max(xa);
-        let card_w = xb - xa + 1;
-        let state_style = badge_style(app, ag.state);
+        // The pill covers only the used time (start..last activity),
+        // solid-filled in the agent's colour (hashed from its dir name),
+        // on a faint track that runs the full plot width.
+        let fill_c = sender_colour(dir);
+        let fill = app.styles.fill(fill_c);
         let track = app.styles.dim();
-        // Top and bottom edges: track with gridlines, card corners and
-        // edges in the state colour, record markers on the top edge.
-        let mk_edge = |left: char, right: char, dots: bool| {
-            let mut cells: Vec<(char, Style)> = vec![('─', track); plot_w as usize];
-            if plot_w > 2 {
-                for q in [1i32, 2, 3] {
-                    cells[(plot_w * q / 4) as usize] = ('┆', track);
-                }
+        let mut cells: Vec<(char, Style)> = vec![('─', track); plot_w as usize];
+        if plot_w > 2 {
+            for q in [1i32, 2, 3] {
+                cells[(plot_w * q / 4) as usize] = ('┆', track);
             }
-            cells[xa as usize] = (left, state_style);
-            if card_w > 1 {
-                for cx in (xa + 1)..xb {
-                    cells[cx as usize] = ('─', state_style);
-                }
-                cells[xb as usize] = (right, state_style);
+        }
+        for cx in xa..=xb {
+            cells[cx as usize] = (' ', fill);
+        }
+        // Semicircle caps in the fill colour; the right cap ends the pill
+        // at the last activity — nothing coloured beyond it.
+        cells[xa as usize] = ('◖', app.styles.fg(fill_c));
+        if xb > xa {
+            cells[xb as usize] = ('◗', app.styles.fg(fill_c));
+        }
+        // Record markers on the filled part.
+        for r in ag.session.records.iter() {
+            let Some(rt) = rec_time(r) else { continue };
+            let p = tl_pos(rt, t0, t1, plot_w);
+            if p > xa && p < xb {
+                let (glyph, style) = match r.role.as_str() {
+                    "user" => ('●', app.styles.fg(7)),
+                    "assistant" => ('◆', app.styles.fg(2)),
+                    "toolResult" => ('▲', app.styles.fg(6)),
+                    _ => ('■', track),
+                };
+                cells[p as usize] = (glyph, style.patch(fill));
             }
-            if dots {
-                for r in ag.session.records.iter() {
-                    let Some(rt) = rec_time(r) else { continue };
-                    let p = tl_pos(rt, t0, t1, plot_w);
-                    if p > xa && p < xb {
-                        let (glyph, style) = match r.role.as_str() {
-                            "user" => ('●', app.styles.fg(7)),
-                            "assistant" => ('◆', app.styles.fg(2)),
-                            "toolResult" => ('▲', app.styles.fg(6)),
-                            _ => ('■', track),
-                        };
-                        cells[p as usize] = (glyph, style);
-                    }
-                }
-            }
-            cells_to_line(" ".repeat(TL_GUTTER as usize), label_style, cells)
+        }
+        // White percentage badge inside the pill's right end: active time
+        // as a share of start..now, in time.
+        let pct = if t1 > start_t {
+            let total = t1.duration_since(start_t).unwrap_or_default().as_secs() as f64;
+            let done = last_t.duration_since(start_t).unwrap_or_default().as_secs() as f64;
+            (done * 100.0 / total).clamp(0.0, 100.0) as u32
+        } else {
+            0
         };
-        rows.push(mk_edge('╭', '╮', true));
-        // Middle row: card sides around the label text.
-        let icon = match ag.state {
-            State::Working => '●',
-            State::Waiting => '◆',
-            State::Idle => '○',
-        };
+        if xb - xa >= 7 {
+            let badge = format!(" {pct}% ");
+            let badge: String = badge.chars().take(5).collect();
+            let bw = badge.chars().count() as i32;
+            let b0 = (xb - bw).max(xa + 1);
+            for (i, ch) in badge.chars().enumerate() {
+                cells[(b0 + i as i32) as usize] = (ch, app.styles.fill_text(15));
+            }
+        }
+        rows.push(cells_to_line(label.clone(), label_style, cells));
+        // Underneath: the model name, aligned with the pill's start, over
+        // faint gridlines at the axis quarters.
         let model = if ag.model.is_empty() {
             "—".to_string()
         } else {
             ag.model.clone()
         };
-        let preview = match ag.session.records.last() {
-            Some(r) => one_line(&preview(&r.text), 0),
-            None => "no messages".to_string(),
-        };
-        let dur = if last_t > start_t {
-            format!(" · {}", dur_fmt(last_t.duration_since(start_t).unwrap_or_default()))
-        } else {
-            String::new()
-        };
-        let text = format!("{icon} {model} · {preview}{dur}");
-        let mut mid = vec![Span::styled(label.clone(), label_style)];
-        if xa > 0 {
-            mid.push(Span::raw(" ".repeat(xa as usize)));
+        let mut under: Vec<(char, Style)> = vec![(' ', Style::default()); plot_w as usize];
+        if plot_w > 2 {
+            for q in [1i32, 2, 3] {
+                under[(plot_w * q / 4) as usize] = ('┆', track);
+            }
         }
-        if card_w == 1 {
-            mid.push(Span::styled("│", state_style));
-        } else {
-            let inner_w = (card_w - 2).max(0);
-            let body = clip(&text, inner_w);
-            let body = format!("{body:<width$}", width = inner_w as usize);
-            mid.push(Span::styled("│", state_style));
-            mid.push(Span::raw(body));
-            mid.push(Span::styled("│", state_style));
+        let room = (plot_w - xa).max(0);
+        for (i, ch) in clip(&model, room).chars().enumerate() {
+            under[(xa as usize) + i] = (ch, app.styles.bold());
         }
-        rows.push(Line::from(mid));
-        rows.push(mk_edge('╰', '╯', false));
+        rows.push(cells_to_line(" ".repeat(TL_GUTTER as usize), label_style, under));
     }
     (rows, start, visible)
 }
@@ -651,18 +651,6 @@ fn cells_to_line(label: String, label_style: Style, cells: Vec<(char, Style)>) -
         spans.push(Span::styled(cur, s));
     }
     Line::from(spans)
-}
-
-/// Compact duration: `45s`, `12m`, `1h05m`.
-fn dur_fmt(d: Duration) -> String {
-    let s = d.as_secs();
-    if s < 60 {
-        format!("{s}s")
-    } else if s < 3600 {
-        format!("{}m", s / 60)
-    } else {
-        format!("{}h{:02}m", s / 3600, (s % 3600) / 60)
-    }
 }
 
 /// The start of the session's newest message, or "no messages".
