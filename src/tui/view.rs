@@ -11,7 +11,9 @@ use chrono::Local;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+};
 use ratatui::Frame;
 
 use super::avatar::{
@@ -49,6 +51,40 @@ fn pane_border(app: &App, pane: Focus) -> Style {
     } else {
         app.styles.border()
     }
+}
+
+/// Draws a vertical scrollbar on the border column at `x`, spanning the
+/// pane's inner rows `y..y+h`. Nothing is drawn when the content fits.
+fn vscroll(
+    app: &App,
+    frame: &mut Frame,
+    x: i32,
+    y: i32,
+    h: i32,
+    pane: Focus,
+    content: usize,
+    viewport: usize,
+    position: usize,
+) {
+    if content <= viewport || viewport == 0 || h < 2 {
+        return;
+    }
+    let thumb = if app.focus == pane {
+        app.styles.focus_border()
+    } else {
+        app.styles.fg(7)
+    };
+    let sb = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .thumb_symbol("█")
+        .track_symbol(Some("│"))
+        .begin_symbol(None)
+        .end_symbol(None)
+        .thumb_style(thumb)
+        .track_style(pane_border(app, pane));
+    let mut state = ScrollbarState::new(content)
+        .position(position)
+        .viewport_content_length(viewport);
+    frame.render_stateful_widget(sb, rect(x, y, 1, h), &mut state);
 }
 
 /// Draws the top bar, the three panes, the error line when there is one, and
@@ -114,6 +150,17 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
             pane_border(app, Focus::Session),
             session_rows(app, width - 2, sess_h - 2),
         );
+        vscroll(
+            app,
+            frame,
+            width - 1,
+            top + agents_h + chat_h + 1,
+            sess_h - 2,
+            Focus::Session,
+            8,
+            (sess_h - 2).max(0) as usize,
+            app.sess_back,
+        );
         return imgs;
     }
     let right_w = SESSION_W.min(width / 3);
@@ -129,6 +176,17 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
         h,
         pane_border(app, Focus::Session),
         session_rows(app, right_w - 2, h - 2),
+    );
+    vscroll(
+        app,
+        frame,
+        agent_w + mid_w + right_w - 1,
+        top + 1,
+        h - 2,
+        Focus::Session,
+        8,
+        (h - 2).max(0) as usize,
+        app.sess_back,
     );
     imgs
 }
@@ -160,7 +218,19 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
     if inner.is_empty() {
         return Vec::new();
     }
-    agent_cards(app, frame, inner)
+    let (imgs, start, visible) = agent_cards(app, frame, inner);
+    vscroll(
+        app,
+        frame,
+        area.x as i32 + area.width as i32 - 1,
+        area.y as i32 + 1,
+        area.height as i32 - 2,
+        Focus::Agents,
+        app.agents.len(),
+        visible,
+        start,
+    );
+    imgs
 }
 
 /// One card per session inside the agents pane's inner area: avatar and
@@ -168,9 +238,9 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
 /// the selected card alone carries a short thick green bar on its left,
 /// spanning its content rows. Cards are windowed so the selected one stays
 /// visible.
-fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
+fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usize, usize) {
     if area.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0, 0);
     }
     if app.agents.is_empty() {
         frame.render_widget(
@@ -180,7 +250,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
             ))),
             area,
         );
-        return Vec::new();
+        return (Vec::new(), 0, 0);
     }
     let card_w = area.width as i32;
     let visible = ((area.height as i32) / CARD_H).max(1) as usize;
@@ -263,7 +333,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
             &app.pics,
         ));
     }
-    imgs
+    (imgs, start, visible)
 }
 
 /// Column width of the timeline lane labels (worktree dir names).
@@ -418,7 +488,8 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
     } else {
         (inner.height as i32 - 1).max(0) as usize
     };
-    for line in timeline_lanes(app, plot_w, range, lane_room, app.tl_expanded) {
+    let (lanes, lane_start, lane_visible) = timeline_lanes(app, plot_w, range, lane_room, app.tl_expanded);
+    for line in lanes {
         rows.push(line);
     }
     if app.tl_expanded {
@@ -431,6 +502,17 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         )));
     }
     frame.render_widget(Paragraph::new(rows), inner);
+    vscroll(
+        app,
+        frame,
+        area.x as i32 + area.width as i32 - 1,
+        area.y as i32 + 1,
+        area.height as i32 - 2,
+        Focus::Timeline,
+        app.agents.len(),
+        lane_visible,
+        lane_start,
+    );
 }
 
 /// One lane row per visible agent, windowed around the selection.
@@ -440,7 +522,7 @@ fn timeline_lanes(
     range: Option<(SystemTime, SystemTime)>,
     lane_room: usize,
     expanded: bool,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, usize, usize) {
     let max_lanes = if expanded {
         TL_EXPANDED_MAX_LANES as usize
     } else {
@@ -448,10 +530,11 @@ fn timeline_lanes(
     };
     let visible = max_lanes.min(app.agents.len()).min(lane_room);
     if app.agents.is_empty() || plot_w <= 0 {
-        return vec![Line::from(Span::styled(
-            "no sessions yet",
-            app.styles.dim(),
-        ))];
+        return (
+            vec![Line::from(Span::styled("no sessions yet", app.styles.dim()))],
+            0,
+            0,
+        );
     }
     let start = if app.sel >= visible && visible > 0 {
         app.sel - visible + 1
@@ -543,7 +626,7 @@ fn timeline_lanes(
             }
         }
     }
-    rows
+    (rows, start, visible)
 }
 
 /// Compact duration: `45s`, `12m`, `1h05m`.
@@ -614,7 +697,7 @@ fn badge_style(app: &App, s: State) -> Style {
 /// the chat has focus. Returns the avatar slots relative to the pane's border.
 fn chat_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Slot> {
     let border = pane_border(app, Focus::Chat);
-    let (bubbles, mut slots) = chat_rows(app, w - 2, h - 4);
+    let (bubbles, mut slots, first_shown, shown, total) = chat_rows(app, w - 2, h - 4);
     let mut rows = Vec::with_capacity(bubbles.len() + 2);
     rows.push(chat_header(app));
     rows.extend(bubbles);
@@ -626,6 +709,17 @@ fn chat_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Ve
         app.styles.dim(),
     )));
     draw_pane(frame, x, y, w, h, border, rows);
+    vscroll(
+        app,
+        frame,
+        x + w - 1,
+        y + 1,
+        h - 2,
+        Focus::Chat,
+        total,
+        shown,
+        first_shown,
+    );
     slots
 }
 
@@ -649,17 +743,23 @@ fn chat_header(app: &App) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Bubbles that fit in `room` lines, newest at the bottom, and the pictures of
-/// their senders. The newest `chat_back` messages are left out.
-fn chat_rows(app: &App, w: i32, room: i32) -> (Vec<Line<'static>>, Vec<Slot>) {
+/// Bubbles that fit in `room` lines, newest at the bottom, and the pictures
+/// of their senders. The newest `chat_back` messages are left out. Also
+/// returns the first shown record index, how many are shown, and the total
+/// record count, for the pane's scrollbar.
+fn chat_rows(
+    app: &App,
+    w: i32,
+    room: i32,
+) -> (Vec<Line<'static>>, Vec<Slot>, usize, usize, usize) {
     let room = room.max(0) as usize;
     if app.agents.is_empty() {
-        return (vec![Line::raw("no sessions yet")], Vec::new());
+        return (vec![Line::raw("no sessions yet")], Vec::new(), 0, 0, 0);
     }
     let ag = &app.agents[app.sel];
     let recs = &ag.session.records;
     if recs.is_empty() {
-        return (vec![Line::raw("no messages")], Vec::new());
+        return (vec![Line::raw("no messages")], Vec::new(), 0, 0, 0);
     }
     let end = recs.len().saturating_sub(app.chat_back).max(1);
     let bw = (w * 3 / 4).max(16);
@@ -671,6 +771,7 @@ fn chat_rows(app: &App, w: i32, room: i32) -> (Vec<Line<'static>>, Vec<Slot>) {
     }
     let mut blocks: Vec<Block> = Vec::new();
     let mut used = 0usize;
+    let mut first_shown = 0usize;
     for i in (0..end).rev() {
         let r = &recs[i];
         let (_, own) = sender_of(&ag.name, r);
@@ -685,12 +786,16 @@ fn chat_rows(app: &App, w: i32, room: i32) -> (Vec<Line<'static>>, Vec<Slot>) {
                 first.truncate(room);
                 blocks.push(Block { lines: first, pic });
                 used = room;
+                first_shown = i;
+            } else {
+                first_shown = i + 1;
             }
             break;
         }
         blocks.push(Block { lines, pic });
         used += n;
     }
+    let shown = blocks.len();
     let mut rows: Vec<Line<'static>> = Vec::with_capacity(room);
     for _ in used..room {
         rows.push(Line::default());
@@ -711,7 +816,7 @@ fn chat_rows(app: &App, w: i32, room: i32) -> (Vec<Line<'static>>, Vec<Slot>) {
         rows.extend(bl.lines.iter().cloned());
         y += n;
     }
-    (rows, slots)
+    (rows, slots, first_shown, shown, recs.len())
 }
 
 /// One message: a sender and time line, then the text in a bordered box. The

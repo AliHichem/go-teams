@@ -670,6 +670,54 @@ mod tests {
     }
 
     #[test]
+    fn scrollbars_show_only_when_content_overflows() {
+        fn thumb_on(buf: &ratatui::buffer::Buffer, x: u16, y0: u16, y1: u16) -> bool {
+            (y0..=y1).any(|y| buf.cell((x, y)).map(|c| c.symbol()) == Some("█"))
+        }
+        // Nothing overflows with three quiet agents at 120x40: no thumbs on
+        // the agents pane's right border (col 47) or the timeline's (col 119).
+        let mut app = board_app();
+        let buf = render_buffer(&mut app, 120, 40);
+        assert!(!thumb_on(&buf, 47, 1, 38), "agents thumb without overflow");
+        assert!(!thumb_on(&buf, 119, 28, 38), "timeline thumb without overflow");
+
+        // Ten agents overflow the agents pane (visible cards < 10) and the
+        // timeline (8 lanes shown).
+        for i in 0..7 {
+            app.agents.push(agent(
+                &format!("Extra {i}"),
+                &format!("sx{i}"),
+                10 + i,
+                &format!("/app/x/extra{i}"),
+                State::Idle,
+            ));
+        }
+        let buf = render_buffer(&mut app, 120, 40);
+        assert!(thumb_on(&buf, 47, 1, 30), "no agents thumb on overflow");
+        assert!(thumb_on(&buf, 119, 26, 38), "no timeline thumb on overflow");
+
+        // A long conversation overflows the chat pane (right border col 83).
+        let mut app = board_app();
+        app.agents[0].session.records = std::rc::Rc::new(
+            (0..30)
+                .map(|i| Record {
+                    time: None,
+                    role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                    text: format!("message {i}"),
+                })
+                .collect(),
+        );
+        let buf = render_buffer(&mut app, 120, 40);
+        assert!(thumb_on(&buf, 83, 1, 30), "no chat thumb on overflow");
+
+        // The 8-row session pane overflows a short terminal.
+        let mut app = board_app();
+        app.sess_back = 2;
+        let buf = render_buffer(&mut app, 120, 14);
+        assert!(thumb_on(&buf, 119, 1, 10), "no session thumb on overflow");
+    }
+
+    #[test]
     fn tab_cycles_pane_focus_and_keys_act_on_it() {
         let mut app = board_app();
         let press = |app: &mut App, code: KeyCode| {
