@@ -38,13 +38,3 @@ func TestLoadKeepsOnlyConversationRecords(t *testing.T) {
 		}
 	}
 }
-
-func TestDiscoverMissingRoot(t *testing.T) {
-	paths, err := Discover("testdata/does-not-exist")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(paths) != 0 {
-		t.Errorf("paths = %v, want none", paths)
-	}
-}

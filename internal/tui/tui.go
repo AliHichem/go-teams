@@ -1,15 +1,16 @@
-// Package tui shows the team state in two modes. The board view is the default:
-// a top bar, a kanban row of state lanes, then three panes: agents, the selected
-// task's conversation as chat, and the selected task. The list view has the task
-// list on the left and the selected task's events and owner conversation on the
-// right. Tab switches between them. Terminals narrower than stackBelow stack the
-// board panes. The feed is polled, so new log lines and transcript messages
-// appear without a restart.
+// Package tui shows the running omp sessions in two modes. The board view is the
+// default: a top bar, a kanban row of state lanes, then three panes: agents, the
+// selected session's conversation as chat, and the selected session's details.
+// The list view has the session list on the left and the selected session's
+// details and conversation on the right. Tab switches between them. Terminals
+// narrower than stackBelow stack the board panes. The feed is polled, so
+// sessions appear and exit, and new transcript messages appear, without a
+// restart.
 package tui
 
 import (
 	"fmt"
-	"path/filepath"
+	"hash/fnv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,7 +23,6 @@ import (
 	"go-teams/internal/model"
 	"go-teams/internal/sessions"
 	"go-teams/internal/status"
-	"go-teams/internal/worklog"
 )
 
 const (
@@ -31,7 +31,7 @@ const (
 	previewB   = 512 // bytes of a message shown per conversation line
 	stackBelow = 100 // board panes stack vertically narrower than this, columns
 	agentsW    = 40  // board agents pane width cap, columns
-	taskW      = 36  // board task pane width cap, columns
+	sessionW   = 36  // board session details pane width cap, columns
 	hintsBoard = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [q] Quit"
 	hintsChat  = "[^/v] Scroll  [c/esc] Leave chat  [Tab] Switch Pane  [q] Quit"
 )
@@ -45,14 +45,9 @@ var (
 	focusBorder = paneBorder.BorderForeground(lipgloss.Color("6"))
 )
 
-// members is the display role and avatar colour of each roster agent. Agents not
-// listed get no role and a neutral colour.
-var members = map[string]struct{ role, color string }{
-	"pm":    {"manager", "5"},
-	"jon":   {"core", "4"},
-	"lili":  {"TUI", "2"},
-	"david": {"web", "3"},
-}
+// nameColours are the colours a sender's name and bubble border take. A name
+// keeps its colour across runs.
+var nameColours = []string{"2", "3", "4", "5", "6", "1", "9", "10", "11", "12", "13", "14"}
 
 // Run shows the feed until the user quits. The board is the starting view.
 func Run(f *feed.Feed) error {
@@ -63,29 +58,26 @@ func Run(f *feed.Feed) error {
 
 type app struct {
 	feed      *feed.Feed
-	tasks     []*model.Task
+	agents    []model.Agent
 	sel       int
 	err       error
 	boardMode bool
 	chatFocus bool // board only: up/down scroll the conversation, not the selection
 	chatBack  int  // messages scrolled back from the newest
-	agents    []status.Line
 	width     int
 	height    int
 }
 
 type pollMsg struct {
-	tasks  []*model.Task
-	agents []status.Line
+	agents []model.Agent
 	err    error
 }
 
 // poll runs the feed once. Only one poll is in flight at a time: the next one
 // is scheduled from Update when this result arrives.
 func poll(f *feed.Feed) tea.Msg {
-	tasks, err := f.Poll()
-	agents := status.Lines(time.Now(), f.Sessions(), f.Heartbeats())
-	return pollMsg{tasks: tasks, agents: agents, err: err}
+	err := f.Poll()
+	return pollMsg{agents: model.Fold(f.Live(), time.Now()), err: err}
 }
 
 func (a app) Init() tea.Cmd {
@@ -103,8 +95,8 @@ func (a app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
 	case pollMsg:
-		a.tasks, a.agents, a.err = msg.tasks, msg.agents, msg.err
-		a.sel = clamp(a.sel, len(a.tasks))
+		a.agents, a.err = msg.agents, msg.err
+		a.sel = clamp(a.sel, len(a.agents))
 		return a, a.pollLater()
 	case tea.KeyPressMsg:
 		key := msg.String()
@@ -173,12 +165,12 @@ func (a app) View() tea.View {
 }
 
 // scroll moves the chat back (dir > 0, older messages) or forward (dir < 0)
-// within the selected task's messages.
+// within the selected session's messages.
 func (a app) scroll(dir int) app {
-	if len(a.tasks) == 0 {
+	if len(a.agents) == 0 {
 		return a
 	}
-	last := max(len(a.tasks[a.sel].Conversation)-1, 0)
+	last := max(len(a.agents[a.sel].Session.Records)-1, 0)
 	a.chatBack = min(max(a.chatBack+dir, 0), last)
 	return a
 }
@@ -189,38 +181,38 @@ func (a app) scroll(dir int) app {
 func (a app) move(dc, dr int) app {
 	if !a.boardMode {
 		if dr != 0 {
-			a.sel = clamp(a.sel+dr, len(a.tasks))
+			a.sel = clamp(a.sel+dr, len(a.agents))
 		}
 		return a
 	}
-	cols := board.Columns(a.tasks)
+	cols := board.Columns(a.agents)
 	c, r := a.boardPos(cols)
 	if c < 0 {
 		return a
 	}
 	if dc != 0 {
 		for next := c + dc; next >= 0 && next < len(cols); next += dc {
-			if n := len(cols[next].Tasks); n > 0 {
+			if n := len(cols[next].Agents); n > 0 {
 				c, r = next, min(r, n-1)
 				break
 			}
 		}
 	}
 	if dr != 0 {
-		r = clamp(r+dr, len(cols[c].Tasks))
+		r = clamp(r+dr, len(cols[c].Agents))
 	}
-	if a.sel != cols[c].Tasks[r] {
+	if a.sel != cols[c].Agents[r] {
 		a.chatBack = 0
 	}
-	a.sel = cols[c].Tasks[r]
+	a.sel = cols[c].Agents[r]
 	return a
 }
 
-// boardPos returns the lane and row of the selected task, or -1, -1 if the
+// boardPos returns the lane and row of the selected session, or -1, -1 if the
 // selection is in no lane.
 func (a app) boardPos(cols []board.Column) (int, int) {
 	for c, col := range cols {
-		for r, i := range col.Tasks {
+		for r, i := range col.Agents {
 			if i == a.sel {
 				return c, r
 			}
@@ -256,24 +248,20 @@ func (a app) boardView() (string, []tea.Image) {
 	return strings.Join(append(parts, clip(hints, a.width)), "\n"), append(kimgs, bimgs...)
 }
 
-// topBar is the counts of roster agents and tasks, the log links, the session
-// name (the work log file name without extension) and the current time.
+// topBar is the count of running sessions and the current time.
 func (a app) topBar() string {
-	p := a.feed.WorklogPath()
-	session := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
-	left := boldStyle.Render(fmt.Sprintf("AGENTS [%d]", len(a.agents))) + " * " +
-		boldStyle.Render(fmt.Sprintf("TASKS [%d]", len(a.tasks))) + " * LOGS * CONFIG"
-	return clip(left+"  "+session+"  "+time.Now().Format("15:04:05"), a.width)
+	left := boldStyle.Render(fmt.Sprintf("AGENTS [%d]", len(a.agents)))
+	return clip(left+"  "+time.Now().Format("15:04:05"), a.width)
 }
 
 // kanban draws one pane per lane, h lines tall. In a stacked layout (h == 1)
 // it is one line of lane counts.
 func (a app) kanban(y0, h int) (string, []tea.Image) {
-	cols := board.Columns(a.tasks)
+	cols := board.Columns(a.agents)
 	if h == 1 {
 		parts := make([]string, 0, len(cols))
 		for _, col := range cols {
-			parts = append(parts, fmt.Sprintf("%s (%d)", laneLabel(col.Name), len(col.Tasks)))
+			parts = append(parts, fmt.Sprintf("%s (%d)", laneLabel(col.Name), len(col.Agents)))
 		}
 		return clip(strings.Join(parts, " · "), a.width), nil
 	}
@@ -292,12 +280,12 @@ func (a app) kanban(y0, h int) (string, []tea.Image) {
 		if c == selC {
 			row = selR
 		}
-		header := boldStyle.Render(fmt.Sprintf("%s (%d)", laneLabel(col.Name), len(col.Tasks)))
-		cards, owners := a.cards(col, row, w-2, h-3)
+		header := boldStyle.Render(fmt.Sprintf("%s (%d)", laneLabel(col.Name), len(col.Agents)))
+		cards, dirs := a.cards(col, row, w-2, h-3)
 		panes = append(panes, pane(append([]string{header}, cards...), w, h))
-		slots := make([]avatarSlot, 0, len(owners))
-		for i, o := range owners {
-			slots = append(slots, avatarSlot{agent: o, x: 0, y: 1 + i, cols: miniAvatarCols, rows: miniAvatarRows})
+		slots := make([]avatarSlot, 0, len(dirs))
+		for i, d := range dirs {
+			slots = append(slots, avatarSlot{name: d, x: 0, y: 1 + i, cols: miniAvatarCols, rows: miniAvatarRows})
 		}
 		imgs = append(imgs, placeAvatars(slots, x, y0, w, h)...)
 		x += w
@@ -305,34 +293,34 @@ func (a app) kanban(y0, h int) (string, []tea.Image) {
 	return lipgloss.JoinHorizontal(lipgloss.Top, panes...), imgs
 }
 
-// body draws the agents, conversation and task panes in h lines, starting at
+// body draws the agents, conversation and session panes in h lines, starting at
 // line top: side by side, or stacked when the terminal is narrow. It also
 // returns the agent and conversation pictures.
 func (a app) body(top, h int) (string, []tea.Image) {
 	agentW, agentsH := a.agentsPane(h)
 	agentSlots := make([]avatarSlot, 0, len(a.agents))
 	for k := range a.agents {
-		agentSlots = append(agentSlots, avatarSlot{agent: a.agents[k].Agent, y: 3 * k, cols: avatarCols, rows: avatarRows})
+		agentSlots = append(agentSlots, avatarSlot{name: a.agents[k].Dir(), y: 3 * k, cols: avatarCols, rows: avatarRows})
 	}
 	if a.width < stackBelow {
-		// The conversation keeps at least 10 lines; agents and task yield first.
-		taskH := min(9, h/4)
-		chatH := h - agentsH - taskH
+		// The conversation keeps at least 10 lines; agents and session yield first.
+		sessH := min(9, h/4)
+		chatH := h - agentsH - sessH
 		chat, chatSlots := a.chatPane(a.width, chatH)
 		out := lipgloss.JoinVertical(lipgloss.Left,
 			pane(a.agentRows(a.width-2, agentsH-2), a.width, agentsH),
 			chat,
-			pane(a.taskRows(a.width-2, taskH-2), a.width, taskH))
+			pane(a.sessionRows(a.width-2, sessH-2), a.width, sessH))
 		imgs := placeAvatars(agentSlots, 0, top, a.width, agentsH)
 		return out, append(imgs, placeAvatars(chatSlots, 0, top+agentsH, a.width, chatH)...)
 	}
-	rightW := min(taskW, a.width/3)
+	rightW := min(sessionW, a.width/3)
 	midW := a.width - agentW - rightW
 	chat, chatSlots := a.chatPane(midW, h)
 	out := lipgloss.JoinHorizontal(lipgloss.Top,
 		pane(a.agentRows(agentW-2, agentsH-2), agentW, agentsH),
 		chat,
-		pane(a.taskRows(rightW-2, h-2), rightW, h))
+		pane(a.sessionRows(rightW-2, h-2), rightW, h))
 	imgs := placeAvatars(agentSlots, 0, top, agentW, agentsH)
 	return out, append(imgs, placeAvatars(chatSlots, agentW, top, midW, h)...)
 }
@@ -346,38 +334,34 @@ func (a app) agentsPane(h int) (int, int) {
 	return min(agentsW, a.width/3), h
 }
 
-// agentRows is one 3-line card per roster agent: avatar, name and role, the
-// state badge, and the agent's current task. The card of the selected task's
-// owner is marked.
+// agentRows is one 3-line card per session: avatar and name, the state badge,
+// and the newest message. The selected session's card is marked.
 func (a app) agentRows(w, room int) []string {
-	owner := ""
-	if len(a.tasks) > 0 {
-		owner = a.tasks[a.sel].Owner
-	}
 	rows := make([]string, 0, 3*len(a.agents))
 	pad := strings.Repeat(" ", avatarCols+1) // the picture's cells, then a space
-	for _, l := range a.agents {
-		head := boldStyle.Render(l.Agent) + " " + dimStyle.Render(members[l.Agent].role)
-		if l.Agent == owner {
+	for i, ag := range a.agents {
+		head := boldStyle.Render(ag.Name)
+		if i == a.sel {
 			head += " " + errStyle.Render("<-- SELECTED")
 		}
 		rows = append(rows,
 			clip(pad+head, w),
-			clip(pad+badge(l.State), w),
-			clip(pad+"↳ Task: "+a.taskTitle(l.Agent), w))
+			clip(pad+badge(ag.State), w),
+			clip(pad+"↳ "+lastText(ag), w))
 	}
 	return fit(rows, room)
 }
 
-// taskTitle is the title of the agent's current task, or "no task".
-func (a app) taskTitle(agent string) string {
-	if t := a.currentTask(agent); t != nil {
-		return t.Title
+// lastText is the start of the session's newest message, or "no messages".
+func lastText(ag model.Agent) string {
+	recs := ag.Session.Records
+	if len(recs) == 0 {
+		return "no messages"
 	}
-	return "no task"
+	return oneLine(preview(recs[len(recs)-1].Text), 0)
 }
 
-// badge is the agent's state in capitals, "[* WORKING]" style: green when
+// badge is the session's state in capitals, "[* WORKING]" style: green when
 // working, amber when waiting, grey otherwise.
 func badge(s status.State) string {
 	label := "[* " + strings.ToUpper(string(s)) + "]"
@@ -390,24 +374,7 @@ func badge(s status.State) string {
 	return dimStyle.Render(label)
 }
 
-// currentTask returns the agent's most recently touched task that is not done,
-// or nil.
-func (a app) currentTask(agent string) *model.Task {
-	var cur *model.Task
-	var curT time.Time
-	for _, t := range a.tasks {
-		if t.Owner != agent || t.State == worklog.Done || len(t.Events) == 0 {
-			continue
-		}
-		last := t.Events[len(t.Events)-1].Time
-		if cur == nil || !last.Before(curT) {
-			cur, curT = t, last
-		}
-	}
-	return cur
-}
-
-// chatPane is the selected task's conversation in a bordered pane, w x h: the
+// chatPane is the selected session's conversation in a bordered pane, w x h: the
 // title, the bubbles, and a disabled input line. The border is highlighted
 // while the chat has focus.
 func (a app) chatPane(w, h int) (string, []avatarSlot) {
@@ -424,14 +391,13 @@ func (a app) chatPane(w, h int) (string, []avatarSlot) {
 	return paneWith(style, rows, w, h), slots
 }
 
-// chatHeader is the conversation title, "CONVERSATION: <owner> <-> team", and
+// chatHeader is the conversation title, "CONVERSATION: <name> <-> team", and
 // how far back the chat is scrolled.
 func (a app) chatHeader(w int) string {
-	if len(a.tasks) == 0 {
+	if len(a.agents) == 0 {
 		return boldStyle.Render("CONVERSATION")
 	}
-	t := a.tasks[a.sel]
-	s := boldStyle.Render("CONVERSATION: "+ownerOf(t)) + " <-> team"
+	s := boldStyle.Render("CONVERSATION: "+a.agents[a.sel].Name) + " <-> team"
 	if a.chatBack > 0 {
 		s += dimStyle.Render(fmt.Sprintf("  scrolled back %d", a.chatBack))
 	}
@@ -442,39 +408,41 @@ func (a app) chatHeader(w int) string {
 // the pictures of their senders. The newest chatBack messages are left out.
 func (a app) chatRows(w, room int) ([]string, []avatarSlot) {
 	room = max(room, 0)
-	if len(a.tasks) == 0 {
-		return []string{"no tasks yet"}, nil
+	if len(a.agents) == 0 {
+		return []string{"no sessions yet"}, nil
 	}
-	t := a.tasks[a.sel]
-	if len(t.Conversation) == 0 {
+	ag := a.agents[a.sel]
+	recs := ag.Session.Records
+	if len(recs) == 0 {
 		return []string{"no messages"}, nil
 	}
-	end := max(len(t.Conversation)-a.chatBack, 1)
+	end := max(len(recs)-a.chatBack, 1)
 	bw := max(w*3/4, 16)
+	_, hasPic := avatarPics[ag.Dir()]
 	type block struct {
-		text   string
-		lines  int
-		sender string
-		own    bool
+		text  string
+		lines int
+		pic   bool
 	}
 	var blocks []block
 	used := 0
 	for i := end - 1; i >= 0; i-- {
-		r := t.Conversation[i]
-		sender, own := senderOf(ownerOf(t), r)
-		b := bubble(ownerOf(t), r, w, bw)
+		r := recs[i]
+		_, own := senderOf(ag.Name, r)
+		pic := own && hasPic
+		b := bubble(ag.Name, r, w, bw, pic)
 		n := strings.Count(b, "\n") + 1
 		if used+n > room {
 			// A bubble taller than the pane shows its first lines, so the sender
 			// and time stay visible.
 			if len(blocks) == 0 && room > 0 {
 				text := strings.Join(strings.Split(b, "\n")[:room], "\n")
-				blocks = append(blocks, block{text, room, sender, own})
+				blocks = append(blocks, block{text, room, pic})
 				used = room
 			}
 			break
 		}
-		blocks = append(blocks, block{b, n, sender, own})
+		blocks = append(blocks, block{b, n, pic})
 		used += n
 	}
 	rows := make([]string, 0, room)
@@ -485,12 +453,8 @@ func (a app) chatRows(w, room int) ([]string, []avatarSlot) {
 	y := len(rows)
 	for i := len(blocks) - 1; i >= 0; i-- {
 		bl := blocks[i]
-		if _, ok := avatarPics[bl.sender]; ok {
-			x := 0
-			if bl.own {
-				x = w - miniAvatarCols
-			}
-			slots = append(slots, avatarSlot{agent: bl.sender, x: x, y: y, cols: miniAvatarCols, rows: miniAvatarRows})
+		if bl.pic {
+			slots = append(slots, avatarSlot{name: ag.Dir(), x: w - miniAvatarCols, y: y, cols: miniAvatarCols, rows: miniAvatarRows})
 		}
 		rows = append(rows, bl.text)
 		y += bl.lines
@@ -499,10 +463,11 @@ func (a app) chatRows(w, room int) ([]string, []avatarSlot) {
 }
 
 // bubble is one message: a sender and time line, then the text in a bordered
-// box. The owner's messages sit on the right, everything else on the left. The
-// box is bw columns wide, in a w-wide row.
-func bubble(owner string, r sessions.Record, w, bw int) string {
-	sender, own := senderOf(owner, r)
+// box. The agent's own messages sit on the right, everything else on the left.
+// The box is bw columns wide, in a w-wide row. pic reserves the right of the
+// head line for the agent's picture.
+func bubble(name string, r sessions.Record, w, bw int, pic bool) string {
+	sender, own := senderOf(name, r)
 	color := senderColor(sender)
 	head := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(color)).Render(sender) + "  " + dimStyle.Render(stamp(r.Time))
 	body := oneLine(preview(r.Text), 0)
@@ -514,26 +479,24 @@ func bubble(owner string, r sessions.Record, w, bw int) string {
 		pos = lipgloss.Right
 	}
 	headLine := lipgloss.PlaceHorizontal(w, pos, head)
-	if _, ok := avatarPics[sender]; ok {
-		// The head keeps clear of the sender's picture on its side of the line.
+	if pic {
 		const side = miniAvatarCols + 1
-		if own {
-			headLine = lipgloss.PlaceHorizontal(w-side, lipgloss.Right, head) + strings.Repeat(" ", side)
-		} else {
-			headLine = strings.Repeat(" ", side) + lipgloss.PlaceHorizontal(w-side, lipgloss.Left, head)
-		}
+		headLine = lipgloss.PlaceHorizontal(w-side, lipgloss.Right, head) + strings.Repeat(" ", side)
 	}
 	return headLine + "\n" +
 		lipgloss.PlaceHorizontal(w, pos, bubbleBox(color).Width(bw-2).Render(body))
 }
 
-// senderColor is the colour of a sender's name and bubble border: the member's
-// colour, or grey for anyone not on the roster.
+// senderColor is the colour of a sender's name and bubble border. Agent names
+// get a colour hashed from the name; the other roles are grey.
 func senderColor(sender string) string {
-	if c := members[sender].color; c != "" {
-		return c
+	switch sender {
+	case "user", "irc", "tool":
+		return "8"
 	}
-	return "8"
+	h := fnv.New32a()
+	h.Write([]byte(sender))
+	return nameColours[h.Sum32()%uint32(len(nameColours))]
 }
 
 // bubbleBox is the bordered box of a message in colour c.
@@ -542,11 +505,11 @@ func bubbleBox(c string) lipgloss.Style {
 }
 
 // senderOf names the sender of a transcript record and reports whether it is
-// the owner's own message.
-func senderOf(owner string, r sessions.Record) (string, bool) {
+// the agent's own message.
+func senderOf(name string, r sessions.Record) (string, bool) {
 	switch r.Role {
 	case "assistant":
-		return owner, true
+		return name, true
 	case "user":
 		return "user", false
 	case "irc:incoming":
@@ -557,24 +520,26 @@ func senderOf(owner string, r sessions.Record) (string, bool) {
 	return r.Role, false
 }
 
-// taskRows is the selected task from worklog data: title, id, owner, state,
-// assigned/started/done times, and the blocked note in red.
-func (a app) taskRows(w, room int) []string {
-	if len(a.tasks) == 0 {
-		return []string{"no tasks yet"}
+// sessionRows is the selected session: name, key, pid, state, working directory,
+// transcript, start and last write time.
+func (a app) sessionRows(w, room int) []string {
+	if len(a.agents) == 0 {
+		return []string{"no sessions"}
 	}
-	t := a.tasks[a.sel]
+	ag := a.agents[a.sel]
+	transcript := ag.Session.Path
+	if transcript == "" {
+		transcript = "none"
+	}
 	rows := []string{
-		boldStyle.Render("CURRENT TASK: " + t.ID),
-		t.Title,
-		"owner     " + ownerOf(t),
-		"state     " + stateLabel(t.State),
-		"assigned  " + stampOf(t, worklog.Assigned),
-		"started   " + stampOf(t, worklog.Started),
-		"done      " + stampOf(t, worklog.Done),
-	}
-	if t.State == worklog.Blocked {
-		rows = append(rows, errStyle.Render("blocked: "+blockedNote(t)))
+		boldStyle.Render("SESSION " + ag.Name),
+		kv("key", ag.Key),
+		kv("pid", fmt.Sprint(ag.PID)),
+		kv("state", string(ag.State)),
+		kv("cwd", ag.Cwd),
+		kv("transcript", transcript),
+		kv("started", stamp(ag.Session.Started)),
+		kv("modified", stamp(ag.Session.Modified)),
 	}
 	for i := range rows {
 		rows[i] = clip(rows[i], w)
@@ -582,33 +547,14 @@ func (a app) taskRows(w, room int) []string {
 	return fit(rows, room)
 }
 
-// stampOf is the time of the task's latest event of kind, or "-".
-func stampOf(t *model.Task, kind string) string {
-	var at time.Time
-	for _, ev := range t.Events {
-		if ev.Event == kind {
-			at = ev.Time
-		}
-	}
-	if at.IsZero() {
-		return "-"
-	}
-	return stamp(at)
+// kv is one labelled detail row.
+func kv(k, v string) string {
+	return fmt.Sprintf("%-11s %s", k, v)
 }
 
-// blockedNote is the note of the task's latest blocked event, or "".
-func blockedNote(t *model.Task) string {
-	for i := len(t.Events) - 1; i >= 0; i-- {
-		if t.Events[i].Event == worklog.Blocked {
-			return t.Events[i].Note
-		}
-	}
-	return ""
-}
-
-// cards returns the lane's task rows and their owners, windowed so the row sel
-// (an index into the lane, -1 for none) stays visible. Each row leaves room at
-// its left for the owner's picture.
+// cards returns the lane's session rows and their worktree dirs, windowed so the
+// row sel (an index into the lane, -1 for none) stays visible. Each row leaves
+// room at its left for the agent's picture.
 func (a app) cards(col board.Column, sel, w, h int) ([]string, []string) {
 	if h <= 0 {
 		return nil, nil
@@ -617,20 +563,20 @@ func (a app) cards(col board.Column, sel, w, h int) ([]string, []string) {
 	if sel >= h {
 		start = sel - h + 1
 	}
-	end := min(start+h, len(col.Tasks))
+	end := min(start+h, len(col.Agents))
 	rows := make([]string, 0, end-start)
-	owners := make([]string, 0, end-start)
+	dirs := make([]string, 0, end-start)
 	pad := strings.Repeat(" ", miniAvatarCols+1) // the picture's cells, then a space
 	for i := start; i < end; i++ {
-		t := a.tasks[col.Tasks[i]]
-		row := clip(fmt.Sprintf("%s %s %s", t.ID, ownerOf(t), t.Title), w-len(pad))
+		ag := a.agents[col.Agents[i]]
+		row := clip(fmt.Sprintf("%-7d %s", ag.PID, ag.Dir()), w-len(pad))
 		if i == sel {
 			row = selStyle.Render(row)
 		}
 		rows = append(rows, pad+row)
-		owners = append(owners, t.Owner)
+		dirs = append(dirs, ag.Dir())
 	}
-	return rows, owners
+	return rows, dirs
 }
 
 // errLine is the status line: the last poll error, if any.
@@ -641,20 +587,20 @@ func (a app) errLine() string {
 	return errStyle.Render("error: " + oneLine(a.err.Error(), a.width))
 }
 
-// list returns the task rows, windowed so the selected row stays visible.
+// list returns the session rows, windowed so the selected row stays visible.
 func (a app) list(w, h int) []string {
-	if len(a.tasks) == 0 {
-		return []string{"no tasks yet"}
+	if len(a.agents) == 0 {
+		return []string{"no sessions"}
 	}
 	start := 0
 	if a.sel >= h {
 		start = a.sel - h + 1
 	}
-	end := min(start+h, len(a.tasks))
+	end := min(start+h, len(a.agents))
 	rows := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
-		t := a.tasks[i]
-		row := clip(fmt.Sprintf("%s %-11s %s", t.ID, stateLabel(t.State), ownerOf(t)), w)
+		ag := a.agents[i]
+		row := clip(fmt.Sprintf("%-8s %-7d %s", ag.State, ag.PID, ag.Name), w)
 		if i == a.sel {
 			row = selStyle.Render(row)
 		}
@@ -663,32 +609,28 @@ func (a app) list(w, h int) []string {
 	return rows
 }
 
-// detail returns the last h lines of the selected task: header, events, then
-// the newest conversation messages that fit.
+// detail returns the last h lines of the selected session: header, transcript,
+// then the newest conversation messages that fit.
 func (a app) detail(w, h int) []string {
-	if len(a.tasks) == 0 {
+	if len(a.agents) == 0 {
 		return nil
 	}
-	t := a.tasks[a.sel]
+	ag := a.agents[a.sel]
 	var lines []string
 	add := func(s string) { lines = append(lines, clip(s, w)) }
 
-	add(boldStyle.Render(t.ID + "  " + t.Title))
-	add(fmt.Sprintf("state %s   owner %s", stateLabel(t.State), ownerOf(t)))
-	if t.Session != "" {
-		add("session " + t.Session)
+	add(boldStyle.Render(ag.Name + "  " + ag.Key))
+	add(fmt.Sprintf("state %s   pid %d", ag.State, ag.PID))
+	add("cwd " + ag.Cwd)
+	if ag.Session.Path != "" {
+		add("transcript " + ag.Session.Path)
 	} else {
-		add("conversation none")
+		add("transcript none")
 	}
 	add("")
-	add(boldStyle.Render("events"))
-	for _, ev := range t.Events {
-		add(fmt.Sprintf("  %s  %-9s %s  %s", stamp(ev.Time), ev.Event, ev.Agent, oneLine(ev.Note, 0)))
-	}
-	add("")
-	add(boldStyle.Render(fmt.Sprintf("conversation (%d)", len(t.Conversation))))
+	add(boldStyle.Render(fmt.Sprintf("conversation (%d)", len(ag.Session.Records))))
 
-	lines = append(lines, tailConvo(t.Conversation, w, max(h-len(lines), 0))...)
+	lines = append(lines, tailConvo(ag.Session.Records, w, max(h-len(lines), 0))...)
 	if len(lines) > h {
 		lines = lines[len(lines)-h:]
 	}
@@ -705,13 +647,6 @@ func tailConvo(recs []sessions.Record, w, room int) []string {
 		tail[i], tail[j] = tail[j], tail[i]
 	}
 	return tail
-}
-
-func ownerOf(t *model.Task) string {
-	if t.Owner == "" {
-		return "-"
-	}
-	return t.Owner
 }
 
 func convoLine(r sessions.Record, w int) string {
@@ -738,30 +673,14 @@ func paneWith(style lipgloss.Style, rows []string, w, h int) string {
 // laneLabel is the kanban header of a lane.
 func laneLabel(lane string) string {
 	switch lane {
-	case worklog.Assigned:
-		return "Assigned"
-	case worklog.Started:
-		return "In progress"
-	case worklog.Blocked:
-		return "Blocked"
-	case worklog.Done:
-		return "Done"
+	case string(status.Working):
+		return "Working"
+	case string(status.Waiting):
+		return "Waiting"
+	case string(status.Idle):
+		return "Idle"
 	}
 	return lane
-}
-
-func stateLabel(state string) string {
-	switch state {
-	case worklog.Assigned:
-		return "pending"
-	case worklog.Started:
-		return "in progress"
-	case worklog.Done:
-		return "done"
-	case worklog.Blocked:
-		return "blocked"
-	}
-	return state
 }
 
 func stamp(t time.Time) string {

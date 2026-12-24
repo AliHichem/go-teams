@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -20,19 +21,19 @@ const (
 	miniAvatarRows = 1
 )
 
-// avatarFS holds the DiceBear critters PNGs, one per roster seed. See
-// avatars/README.md.
+// avatarFS holds the DiceBear critters PNGs, one per worktree dir name (base of
+// cwd). See avatars/README.md.
 //
 //go:embed avatars/*.png
 var avatarFS embed.FS
 
-// avatarPics is each roster member's picture with rounded corners, decoded once at start-up.
+// avatarPics is each named picture with rounded corners, decoded once at start-up.
 var avatarPics = map[string]image.Image{}
 
 // avatarSlot is where an agent's picture goes in a pane's content: x, y in
 // cells from the content's top left, cols x rows cells.
 type avatarSlot struct {
-	agent      string
+	name       string
 	x, y       int
 	cols, rows int
 }
@@ -42,7 +43,7 @@ type avatarSlot struct {
 func placeAvatars(slots []avatarSlot, x0, y0, w, h int) []tea.Image {
 	imgs := make([]tea.Image, 0, len(slots))
 	for _, s := range slots {
-		img, ok := avatarPics[s.agent]
+		img, ok := avatarPics[s.name]
 		if !ok || s.x < 0 || s.y < 0 || s.x+s.cols > w-2 || s.y+s.rows > h-2 {
 			continue
 		}
@@ -52,8 +53,12 @@ func placeAvatars(slots []avatarSlot, x0, y0, w, h int) []tea.Image {
 }
 
 func init() {
-	for agent := range members {
-		data, err := avatarFS.ReadFile("avatars/" + agent + ".png")
+	files, err := avatarFS.ReadDir("avatars")
+	if err != nil {
+		panic(err)
+	}
+	for _, f := range files {
+		data, err := avatarFS.ReadFile("avatars/" + f.Name())
 		if err != nil {
 			panic(err)
 		}
@@ -61,7 +66,7 @@ func init() {
 		if err != nil {
 			panic(err)
 		}
-		avatarPics[agent] = roundCorners(src)
+		avatarPics[strings.TrimSuffix(f.Name(), ".png")] = roundCorners(src)
 	}
 }
 

@@ -4,11 +4,6 @@ package sessions
 
 import (
 	"encoding/json"
-	"errors"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -33,7 +28,9 @@ type Turn struct {
 // Session is one transcript file.
 type Session struct {
 	Path     string
+	ID       string // session ID from the header record
 	Cwd      string // worktree the session ran in, from the header record
+	Title    string // latest title record; empty if none
 	Started  time.Time
 	Modified time.Time // transcript file mtime at the last read
 	Last     Turn
@@ -42,6 +39,8 @@ type Session struct {
 
 type wire struct {
 	Type       string          `json:"type"`
+	Title      string          `json:"title"`
+	ID         string          `json:"id"`
 	Timestamp  string          `json:"timestamp"`
 	Cwd        string          `json:"cwd"`
 	CustomType string          `json:"customType"`
@@ -53,10 +52,12 @@ type wire struct {
 }
 
 // Reader yields records appended to one transcript since the previous call.
-// Cwd, Started, Modified and Last are updated by every call; Last starts over
-// when the transcript is truncated or replaced.
+// ID, Cwd, Title, Started, Modified and Last are updated by every call; Last starts
+// over when the transcript is truncated or replaced.
 type Reader struct {
+	ID       string
 	Cwd      string
+	Title    string
 	Started  time.Time
 	Modified time.Time
 	Last     Turn
@@ -81,6 +82,7 @@ func (r *Reader) Next() ([]Record, error) {
 	}
 	if r.t.Restarted() {
 		r.Last = Turn{}
+		r.Title = ""
 	}
 	r.Modified = r.t.ModTime()
 	var recs []Record
@@ -92,8 +94,11 @@ func (r *Reader) Next() ([]Record, error) {
 		ts, _ := time.Parse(time.RFC3339, w.Timestamp)
 		switch w.Type {
 		case "session":
+			r.ID = w.ID
 			r.Cwd = w.Cwd
 			r.Started = ts
+		case "title":
+			r.Title = w.Title
 		case "message":
 			if w.Message == nil {
 				continue
@@ -160,39 +165,12 @@ func Load(path string) (Session, error) {
 	}
 	return Session{
 		Path:     path,
+		ID:       r.ID,
 		Cwd:      r.Cwd,
+		Title:    r.Title,
 		Started:  r.Started,
 		Modified: r.Modified,
 		Last:     r.Last,
 		Records:  recs,
 	}, nil
-}
-
-// Discover lists transcript files under root, which holds one directory per
-// worktree: root/<worktree-dir>/<timestamp>_<id>.jsonl. A missing root yields none.
-func Discover(root string) ([]string, error) {
-	dirs, err := os.ReadDir(root)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var paths []string
-	for _, d := range dirs {
-		if !d.IsDir() {
-			continue
-		}
-		files, err := os.ReadDir(filepath.Join(root, d.Name()))
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range files {
-			if !f.IsDir() && strings.HasSuffix(f.Name(), ".jsonl") {
-				paths = append(paths, filepath.Join(root, d.Name(), f.Name()))
-			}
-		}
-	}
-	sort.Strings(paths)
-	return paths, nil
 }

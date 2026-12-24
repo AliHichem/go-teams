@@ -47,7 +47,7 @@ func TestBubbleEmitsSGRUnderColourProfile(t *testing.T) {
 	t.Cleanup(func() { lipgloss.SetColorProfile(prev) })
 
 	r := sessions.Record{Time: time.Date(2026, 12, 23, 2, 0, 0, 0, time.UTC), Role: "assistant", Text: "hello"}
-	out := bubble("jon", r, 40, 20)
+	out := bubble("jon", r, 40, 20, false)
 	if !regexp.MustCompile(`\x1b\[[0-9;]*m`).MatchString(out) {
 		t.Fatalf("bubble has no SGR escape: %q", out)
 	}

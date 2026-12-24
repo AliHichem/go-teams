@@ -25,25 +25,32 @@ func fakeProc(t *testing.T, root string, pid int, argv []string, cwd string) str
 	return dir
 }
 
+func appendFile(t *testing.T, path, s string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(s); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLiveSessionsAppearAndExitBetweenPolls(t *testing.T) {
 	dir := t.TempDir()
 	proc := filepath.Join(dir, "proc")
 	if err := os.Mkdir(proc, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sessRoot := filepath.Join(dir, "sessions")
-	if err := os.Mkdir(sessRoot, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	transcript := filepath.Join(dir, "t.jsonl")
 	appendFile(t, transcript, `{"type":"session","timestamp":"2026-12-22T21:46:17.755Z","cwd":"/app/x/lili"}`+"\n")
 	appendFile(t, transcript, `{"type":"message","timestamp":"2026-12-22T21:47:00Z","message":{"role":"user","content":"hello"}}`+"\n")
 
-	wl := filepath.Join(dir, "worklog.jsonl")
-	f := New(wl, sessRoot)
+	f := New()
 	f.procRoot = proc
 
-	if _, err := f.Poll(); err != nil {
+	if err := f.Poll(); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(f.Live()); n != 0 {
@@ -54,7 +61,7 @@ func TestLiveSessionsAppearAndExitBetweenPolls(t *testing.T) {
 	fakeProc(t, proc, 4343, []string{"omp"}, "/app/x/bare")
 	fakeProc(t, proc, 4444, []string{"python3", "x.py"}, "/app/x/other")
 
-	if _, err := f.Poll(); err != nil {
+	if err := f.Poll(); err != nil {
 		t.Fatal(err)
 	}
 	live := f.Live()
@@ -72,7 +79,7 @@ func TestLiveSessionsAppearAndExitBetweenPolls(t *testing.T) {
 	}
 
 	appendFile(t, transcript, `{"type":"message","timestamp":"2026-12-22T21:48:00Z","message":{"role":"assistant","content":"world"}}`+"\n")
-	if _, err := f.Poll(); err != nil {
+	if err := f.Poll(); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(f.Live()[0].Session.Records); got != 2 {
@@ -82,7 +89,7 @@ func TestLiveSessionsAppearAndExitBetweenPolls(t *testing.T) {
 	if err := os.RemoveAll(withSession); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Poll(); err != nil {
+	if err := f.Poll(); err != nil {
 		t.Fatal(err)
 	}
 	live = f.Live()

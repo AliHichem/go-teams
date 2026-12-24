@@ -1,29 +1,31 @@
-// Package board groups tasks into state lanes for the kanban view.
+// Package board groups agents into kanban lanes by their live state.
 package board
 
-import "go-teams/internal/model"
+import (
+	"go-teams/internal/model"
+	"go-teams/internal/status"
+)
 
-// Lanes are the board columns, left to right. A task sits in the lane of its
-// latest event, so a task that was blocked and started again is in started.
-var Lanes = []string{"assigned", "started", "blocked", "done"}
+// Lanes are the board columns, left to right. Each lane is one status.State.
+var Lanes = []string{string(status.Working), string(status.Waiting), string(status.Idle)}
 
-// Column is one lane. Tasks holds indices into the slice Columns was given, in
+// Column is one lane. Agents holds indices into the slice Columns was given, in
 // that slice's order.
 type Column struct {
-	Name  string
-	Tasks []int
+	Name   string
+	Agents []int
 }
 
 // Columns returns one column per lane, in Lanes order.
-func Columns(tasks []*model.Task) []Column {
+func Columns(agents []model.Agent) []Column {
 	cols := make([]Column, len(Lanes))
 	for i, name := range Lanes {
 		cols[i].Name = name
 	}
-	for i, t := range tasks {
+	for i, a := range agents {
 		for c := range cols {
-			if cols[c].Name == t.State {
-				cols[c].Tasks = append(cols[c].Tasks, i)
+			if cols[c].Name == string(a.State) {
+				cols[c].Agents = append(cols[c].Agents, i)
 				break
 			}
 		}
