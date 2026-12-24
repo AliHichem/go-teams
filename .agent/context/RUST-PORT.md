@@ -1,0 +1,24 @@
+# Rust port decisions
+
+## Scope
+A full Rust port next to the Go module: data core, `-print` snapshot and the live TUI. The Go tool is unchanged.
+
+## Stack: ratatui + crossterm
+- Chosen: `ratatui 0.30` (crossterm backend) for the TUI, `png 0.18` for the embedded avatars, `base64 0.22` for Kitty uploads, `unicode-width 0.2` for display columns.
+- Rejected: reimplementing Bubble Tea's renderer. Ratatui gives the same cell layout in a maintained crate and supports off-screen rendering through `TestBackend` for tests and parity checks.
+
+## Rendering parity with Go
+- The Rust view reproduces Go's lipgloss geometry: each pane is a bordered box of the exact w x h, content clipped to the inner area, and chat bubbles wrap at `bw - 4` columns inside a `bw`-wide rounded box (right-aligned for the agent's own messages, left for others). The `bw - 4` comes from lipgloss v1.1.0: `Width(bw-2)` wraps at `width - leftPadding - rightPadding`, and the bubble has 1 cell of padding on each side.
+- Verified by dumping Go `app.View()` and the Rust `TestBackend` buffer for the same fixed agents and records: board 120x40, board 90x40 (stacked), board with selection moved, board with chat focus, and list 120x30. After normalising the live top-bar clock and trailing blank padding, all 195 lines matched. FNV-1a hashes, sender colours and `cellbuf.Wrap` outputs also matched.
+- Go's colour-profile override (`colourProfile`, the termenv/CI workaround) has no Rust counterpart: ratatui does not auto-detect colours. `colour_for(no_color, term)` only disables styles for `NO_COLOR` or `TERM=dumb`.
+
+## Avatars and Kitty graphics
+- Pictures: the same four DiceBear PNGs as `internal/tui/avatars/`, copied to `rust/src/tui/avatars/` and embedded with `include_bytes!`. `avatar::load` decodes them, expands RGB to RGBA and rounds corners with radius `min(w, h)/4`, as Go's `roundCorners`.
+- Kitty detection (`kitty::use_kitty`) follows Go's rules: `GO_TEAMS_IMAGES=kitty` forces; `TMUX`/`STY` disable detection; `KITTY_WINDOW_ID`/`GHOSTTY_RESOURCES_DIR`, or kitty/ghostty in `TERM`/`TERM_PROGRAM`/`LC_TERMINAL`, enable it.
+- Uploads: each picture is decoded once and sent as raw RGBA (`f=32`) with `a=t` in chunks of 4096 base64 characters. Image IDs use a random non-zero high byte from `/dev/urandom` (pid fallback) with low bytes 1..=4, so two programs on screen don't replace each other's pictures.
+- Placements: direct placement (`a=p,i=<id>,c=<cols>,r=<rows>`) after each ratatui draw, moving the cursor to the cell. An unchanged placement set is skipped; a changed set clears our images' placements first. On exit the writer deletes our images' placements and data (`a=d,d=I`).
+- Rejected: Bubble Tea v2's Unicode placeholder mechanism (U+10EEEE with diacritics and a foreground colour that encodes the image ID). Direct placement gives the same visual result with far less machinery and no placeholder support needed.
+- Fallback without Kitty: the same reserved cells are drawn as half blocks (`▀`, top pixel foreground, bottom pixel background), like Bubble Tea's `ImageProtocolHalfBlocks`. Sampling is nearest-neighbour across the picture.
+
+## Lifecycle
+- `tui::run` uploads the pictures once, then loops: refresh the feed every 500 ms, draw, place pictures, and wait for a key event up to the next poll. A terminal resize discards the last placement set so the next draw re-places the pictures. On exit, Kitty images are deleted and the terminal is restored.

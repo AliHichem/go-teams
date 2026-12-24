@@ -1,6 +1,6 @@
 # go-teams
 
-Read-only Go terminal UI (Bubble Tea v2, lipgloss) showing agent team state. Module `go-teams`, Go 1.26.
+Read-only terminal UI showing agent team state: Go with Bubble Tea v2 and lipgloss, plus a Rust port in `rust/` with ratatui. Module `go-teams`, Go 1.26.
 
 **Context**: `.agent/ROUTING.md` maps architecture, conventions, data sources and migration. Start there and load only the rows your task matches.
 
@@ -9,6 +9,7 @@ Read-only Go terminal UI (Bubble Tea v2, lipgloss) showing agent team state. Mod
 **Workflow**
 
 - Before completing: `go vet ./...` and `go test ./internal/<pkg>/...` for each touched package.
+- Rust: `just rs-check`, `just rs-build`, `just rs-run` (or `cargo test`, `cargo build --release`, `cargo run -- -print` in `rust/`).
 - Snapshot check without the TUI: `go run ./cmd/go-teams -print`.
 
 **Rules**

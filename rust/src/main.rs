@@ -1,0 +1,129 @@
+//! Command go-teams shows the running omp sessions and their conversations.
+//! Read-only: it reads the process table and the transcripts the sessions
+//! name; it never writes to either.
+
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::SystemTime;
+
+use chrono::{DateTime, FixedOffset};
+use go_teams::feed::Feed;
+use go_teams::model::{self, Agent};
+
+const USAGE: &str = "usage: go-teams [-print] [-tail N]";
+
+struct Opts {
+    print: bool,
+    tail: usize,
+}
+
+fn parse_args() -> Result<Opts, String> {
+    let mut o = Opts { print: false, tail: 5 };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-print" | "--print" => o.print = true,
+            "-tail" | "--tail" => {
+                let v = args.next().ok_or("flag needs an argument: -tail")?;
+                o.tail = v.parse().map_err(|_| format!("invalid -tail value {v:?}"))?;
+            }
+            s if s.starts_with("-tail=") || s.starts_with("--tail=") => {
+                let v = s.split_once('=').map_or("", |(_, v)| v);
+                o.tail = v.parse().map_err(|_| format!("invalid -tail value {v:?}"))?;
+            }
+            other => return Err(format!("unknown flag {other}")),
+        }
+    }
+    Ok(o)
+}
+
+fn main() -> ExitCode {
+    let opts = match parse_args() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    if !opts.print {
+        return match go_teams::tui::run(new_feed()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("go-teams: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match run(&mut io::stdout().lock(), opts.tail) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("go-teams: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Follows the omp processes under /proc, with transcripts resolved through
+/// ~/.omp/agent/terminal-sessions.
+fn new_feed() -> Feed {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    let term_dir = PathBuf::from(home).join(".omp/agent/terminal-sessions");
+    Feed::new("/proc", term_dir)
+}
+
+fn run(w: &mut impl Write, tail: usize) -> io::Result<()> {
+    let mut f = new_feed();
+    f.poll()?;
+    render(w, &model::fold(f.live(), SystemTime::now()), tail)
+}
+
+fn render(w: &mut impl Write, agents: &[Agent], tail: usize) -> io::Result<()> {
+    writeln!(w, "{} running omp sessions", agents.len())?;
+    for ag in agents {
+        writeln!(
+            w,
+            "\n{:<8} {}  pid {}  {}",
+            ag.state.as_str(),
+            ag.name,
+            ag.pid,
+            ag.cwd
+        )?;
+        writeln!(w, "  key {}", ag.key)?;
+        if !ag.session.path.is_empty() {
+            writeln!(w, "  transcript {}", ag.session.path)?;
+        }
+        let recs = &ag.session.records;
+        for r in &recs[recs.len().saturating_sub(tail)..] {
+            writeln!(
+                w,
+                "  {} {:<14} {}",
+                rfc3339(r.time),
+                r.role,
+                one_line(&r.text, 120)
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Time in Go's time.RFC3339 form. A missing timestamp prints as Go's zero time.
+fn rfc3339(t: Option<DateTime<FixedOffset>>) -> String {
+    match t {
+        None => "0001-01-01T00:00:00Z".to_string(),
+        Some(t) if t.offset().local_minus_utc() == 0 => {
+            t.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+        }
+        Some(t) => t.format("%Y-%m-%dT%H:%M:%S%:z").to_string(),
+    }
+}
+
+/// Collapses whitespace and truncates to n characters.
+fn one_line(s: &str, n: usize) -> String {
+    let f = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if f.chars().count() > n {
+        format!("{}...", f.chars().take(n).collect::<String>())
+    } else {
+        f
+    }
+}

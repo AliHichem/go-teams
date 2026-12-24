@@ -1,6 +1,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 bin := "bin/go-teams"
+rs-bin := "rust/target/release/go-teams"
 
 # List recipes
 default:
@@ -19,3 +20,15 @@ run *args: build
 check:
     go vet ./...
     go test ./...
+
+# Build the Rust binary into rust/target/release/
+rs-build:
+    cargo build --manifest-path rust/Cargo.toml --release
+
+# Build, then run the Rust live TUI. Extra args go to the binary: just rs-run -print
+rs-run *args: rs-build
+    ./{{rs-bin}} {{args}}
+
+# Test the Rust crate
+rs-check:
+    cargo test --manifest-path rust/Cargo.toml
