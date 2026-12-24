@@ -14,7 +14,7 @@ Single-process Rust terminal UI. Ratatui/crossterm runs the event loop in `src/t
 - **`tui/mod.rs`** `App` state, key handling, 500 ms poll loop, `run`. Board view is the default, list view on Tab.
 - **`tui/view.rs`** board and list views: top bar, selectable agent cards (selected card has a green thick rounded border), chat bubbles, session details.
 - **`tui/text.rs`** clipping, one-line collapsing, previews, timestamps, word wrap, FNV-1a.
-- **`tui/avatar.rs`** embedded DiceBear PNGs (same files as Go), rounded corners, cell placement, half-block fallback.
+- **`tui/avatar.rs`** procedurally generated avatars (seeded critter faces, no image files), rounded corners, cell placement, half-block fallback.
 - **`tui/kitty.rs`** Kitty detection and graphics protocol: environment check (`TERM`, `TERM_PROGRAM`, `LC_TERMINAL`, `KITTY_WINDOW_ID`, `GHOSTTY_RESOURCES_DIR`, `GO_TEAMS_IMAGES=kitty`, tmux/screen handling), then a runtime Kitty graphics query when the environment names neither kitty nor Ghostty; one raw RGBA upload per picture (`a=t,f=32`), direct placement (`a=p`) after each draw, per-ID cleanup on exit.
 
 Avatars use the Kitty graphics protocol when the environment names kitty or Ghostty, or when the terminal answers the runtime Kitty query OK; otherwise they fall back to half blocks. `GO_TEAMS_IMAGES=kitty` forces Kitty as a last resort.

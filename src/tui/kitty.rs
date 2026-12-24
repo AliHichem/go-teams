@@ -236,15 +236,19 @@ impl Writer {
         }
     }
 
-    /// Uploads every picture once, before the first placement.
+    /// Uploads every picture not uploaded yet. New agents appear between
+    /// polls, so this runs each frame and sends only the new pictures.
     pub fn upload(&mut self, pics: &[Avatar]) -> io::Result<()> {
         if !self.enabled {
             return Ok(());
         }
-        self.ids = pics.iter().map(|p| p.id).collect();
         let mut out = io::stdout().lock();
         for p in pics {
+            if self.ids.contains(&p.id) {
+                continue;
+            }
             out.write_all(upload_escape(p).as_bytes())?;
+            self.ids.push(p.id);
         }
         out.flush()
     }
@@ -326,7 +330,7 @@ mod tests {
     #[test]
     fn upload_chunks_follow_the_protocol() {
         let pic = Avatar {
-            name: "jon",
+            name: "jon".into(),
             id: 7,
             width: 2,
             height: 1,

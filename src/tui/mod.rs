@@ -124,9 +124,8 @@ impl Styles {
 
 /// Shows the feed until the user quits. The board is the starting view.
 pub fn run(feed: Feed) -> io::Result<()> {
-    let pics = avatar::load();
     let mut terminal = ratatui::try_init()?;
-    let mut app = App::new(feed, pics);
+    let mut app = App::new(feed);
     if !app.kitty {
         // Raw mode is on, so the terminal's reply is neither echoed nor line
         // buffered. Without Kitty the pictures fall back to half blocks.
@@ -145,7 +144,6 @@ fn run_loop(
     app: &mut App,
     kitty: &mut kitty::Writer,
 ) -> io::Result<()> {
-    kitty.upload(&app.pics)?;
     let mut next_poll = Instant::now() + POLL_EVERY;
     loop {
         if Instant::now() >= next_poll {
@@ -153,6 +151,8 @@ fn run_loop(
             next_poll = Instant::now() + POLL_EVERY;
         }
         terminal.draw(|frame| app.draw(frame))?;
+        // Uploads only pictures not uploaded yet (new agents appear on poll).
+        kitty.upload(&app.pics)?;
         kitty.place(&app.placements, &app.pics)?;
 
         let timeout = next_poll.saturating_duration_since(Instant::now());
@@ -183,16 +183,18 @@ pub struct App {
     chat_focus: bool,
     /// Messages scrolled back from the newest.
     chat_back: usize,
+    /// Generated pictures, cached by dir name; grows as new agents appear.
     pics: Vec<Avatar>,
+    id_base: u32,
     kitty: bool,
     styles: Styles,
     placements: Vec<Placement>,
 }
 
 impl App {
-    /// A board view over `feed`, with the pictures decoded from the embedded
-    /// PNGs.
-    pub fn new(feed: Feed, pics: Vec<Avatar>) -> App {
+    /// A board view over `feed`. Pictures are generated on demand in
+    /// [`Self::draw`] and cached in `pics`.
+    pub fn new(feed: Feed) -> App {
         App {
             feed,
             agents: Vec::new(),
@@ -201,7 +203,8 @@ impl App {
             board_mode: true,
             chat_focus: false,
             chat_back: 0,
-            pics,
+            pics: Vec::new(),
+            id_base: avatar::id_base(),
             kitty: kitty::use_kitty(),
             styles: Styles::new(colour_enabled()),
             placements: Vec::new(),
@@ -272,8 +275,20 @@ impl App {
         }
     }
 
+    /// Generates (once) the picture of every current agent's worktree dir.
+    fn ensure_pics(&mut self) {
+        let dirs: Vec<String> = self.agents.iter().map(|a| a.dir().to_string()).collect();
+        for dir in dirs {
+            if !self.pics.iter().any(|p| p.name == dir) {
+                let id = (self.id_base << 24) | (self.pics.len() as u32 + 1);
+                self.pics.push(avatar::generate(&dir, id));
+            }
+        }
+    }
+
     /// Draws the current view into `frame`.
     pub fn draw(&mut self, frame: &mut Frame) {
+        self.ensure_pics();
         let placements = view::render(self, frame);
         self.placements = placements;
         if !self.kitty {
@@ -351,7 +366,7 @@ mod tests {
 
     /// A board of three sessions, one per worktree dir that has an avatar.
     fn board_app() -> App {
-        let mut app = App::new(Feed::new("/proc", ""), avatar::load());
+        let mut app = App::new(Feed::new("/proc", ""));
         app.agents = vec![
             agent("Review mveek", "s1", 1, "/app/x/mveek", State::Working),
             agent("Review jon", "s2", 2, "/app/x/jon", State::Waiting),
@@ -634,19 +649,55 @@ mod tests {
     }
 
     #[test]
-    fn avatars_load_with_rounded_corners() {
-        let pics = avatar::load();
-        assert_eq!(pics.len(), 4);
-        for p in &pics {
-            assert_eq!((p.width, p.height), (128, 128), "{}", p.name);
+    fn generated_avatars_are_deterministic_with_rounded_corners() {
+        for name in ["david", "go-teams", "jon", "lili", "mveek", "brand-new-dir"] {
+            let a = avatar::generate(name, 1);
+            let b = avatar::generate(name, 2);
+            assert_eq!(a.name, name);
+            assert_eq!((a.width, a.height), (128, 128), "{name}");
+            assert_eq!(a.rgba, b.rgba, "{name}: same name, different picture");
             // Top-left pixel is outside the rounded corner, centre is opaque.
-            assert_eq!(p.pixel(0, 0)[3], 0, "{} corner not transparent", p.name);
-            assert_eq!(p.pixel(64, 64)[3], 255, "{} centre not opaque", p.name);
+            assert_eq!(a.pixel(0, 0)[3], 0, "{name} corner not transparent");
+            assert_eq!(a.pixel(64, 64)[3], 255, "{name} centre not opaque");
         }
-        let names: Vec<&str> = pics.iter().map(|p| p.name).collect();
-        assert_eq!(names, vec!["david", "jon", "lili", "mveek"]);
-        let ids: std::collections::HashSet<u32> = pics.iter().map(|p| p.id).collect();
-        assert_eq!(ids.len(), 4);
+        // Different names get different pictures (bar the odd hash collision).
+        let pics: Vec<_> = ["david", "go-teams", "jon", "lili", "mveek"]
+            .iter()
+            .map(|n| avatar::generate(n, 1).rgba)
+            .collect();
+        for i in 0..pics.len() {
+            for j in i + 1..pics.len() {
+                assert_ne!(pics[i], pics[j], "names {i} and {j} collided");
+            }
+        }
+    }
+
+    #[test]
+    fn any_worktree_dir_gets_an_avatar() {
+        let mut app = board_app();
+        app.agents[0].cwd = "/app/brand-new-dir".into();
+        let lines = render(&mut app, 120, 40);
+        let row = card_line_of(&lines, "Review mveek").unwrap();
+        assert!(
+            has_avatar(app.placements(), "brand-new-dir", 2, row as u16, 4, 2),
+            "brand-new-dir: no picture at row {row}: {:?}",
+            app.placements()
+        );
+    }
+
+    #[test]
+    fn go_teams_worktree_has_an_avatar() {
+        // The session running in /app/go-teams is keyed "go-teams" by cwd
+        // base; with generated pictures every dir name gets one.
+        let mut app = board_app();
+        app.agents[0].cwd = "/app/go-teams".into();
+        let lines = render(&mut app, 120, 40);
+        let row = card_line_of(&lines, "Review mveek").unwrap();
+        assert!(
+            has_avatar(app.placements(), "go-teams", 2, row as u16, 4, 2),
+            "go-teams: no picture at row {row}: {:?}",
+            app.placements()
+        );
     }
 
     #[test]

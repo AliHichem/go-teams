@@ -11,7 +11,7 @@ MODEL | src/model.rs (fold: agent keys, names)
 STATE | src/status.rs (working / waiting / idle)
 TUI | src/tui/mod.rs package doc (state, keys, poll loop, run) ; then src/tui/view.rs for layout, agent cards, chat and details
 TEXT | src/tui/text.rs (clip, one_line, preview, stamp, wrap, fnv1a)
-AVATARS | src/tui/avatars/README.md ; placement in src/tui/avatar.rs
+AVATARS | src/tui/avatar.rs (procedural generator, placement, half blocks)
 KITTY | src/tui/kitty.rs (env detection, runtime Kitty query, upload, placement, cleanup)
 DECISIONS | .agent/context/RUST.md (stack, layout parity, Kitty placement, fallbacks, colour policy)
 TESTS | src/**/*.rs `#[cfg(test)]` modules: tail, status, discover, text, kitty, tui
