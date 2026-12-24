@@ -27,9 +27,9 @@ use crate::status::State;
 /// across runs.
 const NAME_COLOURS: [u8; 12] = [2, 3, 4, 5, 6, 1, 9, 10, 11, 12, 13, 14];
 
-/// Height of one agent card in the agents pane: three content rows inside a
-/// rounded border.
-const CARD_H: i32 = 5;
+/// Height of one agent card in the agents pane: four content rows (name,
+/// dir, state badge, newest message) inside a rounded border.
+const CARD_H: i32 = 6;
 
 /// The selected agent card's border: rounded corners with heavy strokes.
 const THICK_ROUNDED: border::Set = border::Set {
@@ -213,8 +213,16 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
             badge_spans.push(Span::styled(label, badge_style(app, ag.state)));
         }
         let last = clip(&format!("{pad}↳ {}", last_text(ag)), w);
+        // The full cwd under the name, for every agent alike: titled
+        // sessions get their worktree spelled out under the task title,
+        // untitled ones (name == dir fallback) under the dir name.
+        let dir_line = Line::from(Span::styled(
+            clip(&format!("{pad}{}", ag.cwd), w),
+            app.styles.dim(),
+        ));
         let rows = vec![
             Line::from(Span::styled(name, app.styles.bold())),
+            dir_line,
             Line::from(badge_spans),
             Line::from(last),
         ];

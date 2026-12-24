@@ -455,6 +455,29 @@ mod tests {
     }
 
     #[test]
+    fn agent_cards_show_dir_under_the_name() {
+        let mut app = board_app();
+        let lines = render(&mut app, 120, 40);
+        // Titled session: the full cwd sits on the line under the title.
+        let row = card_line_of(&lines, "Review jon").unwrap();
+        assert!(
+            lines[row + 1].contains("/app/x/jon"),
+            "no cwd under title: {:?}",
+            lines[row + 1]
+        );
+        assert!(lines[row + 2].contains("[* WAITING]"), "badge not third: {:?}", lines[row + 2]);
+        // Untitled session (name == dir): same full cwd under the dir name.
+        app.agents[0].name = "mveek".into();
+        let lines = render(&mut app, 120, 40);
+        let row = card_line_of(&lines, "mveek").unwrap();
+        assert!(
+            lines[row + 1].contains("/app/x/mveek"),
+            "no cwd under untitled name: {:?}",
+            lines[row + 1]
+        );
+    }
+
+    #[test]
     fn chat_avatar_sits_on_agent_bubble() {
         let mut app = board_app();
         app.agents[0].session.records = std::rc::Rc::new(vec![Record {
@@ -546,12 +569,12 @@ mod tests {
         assert!(tl.style().add_modifier.contains(Modifier::BOLD));
         assert_eq!(buf.cell((2, 2)).unwrap().symbol(), "━");
         assert_eq!(buf.cell((1, 3)).unwrap().symbol(), "┃");
-        // The next card, 5 rows down, has no border at all: the cells where
+        // The next card, 6 rows down, has no border at all: the cells where
         // its top edge and left stroke would be are blank.
-        assert_eq!(buf.cell((1, 7)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((2, 7)).unwrap().symbol(), " ");
         assert_eq!(buf.cell((1, 8)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((1, 11)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((2, 8)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((1, 9)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((1, 13)).unwrap().symbol(), " ");
     }
 
     #[test]
