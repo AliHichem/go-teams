@@ -1,6 +1,6 @@
 # go-teams
 
-Read-only terminal UI showing agent team state: Go with Bubble Tea v2 and lipgloss, plus a Rust port in `rust/` with ratatui. Module `go-teams`, Go 1.26.
+Read-only Rust terminal UI (ratatui, crossterm) showing agent team state. The original Go implementation is archived under `archive/go/` and is not part of the default build.
 
 **Context**: `.agent/ROUTING.md` maps architecture, conventions, data sources and migration. Start there and load only the rows your task matches.
 
@@ -8,9 +8,9 @@ Read-only terminal UI showing agent team state: Go with Bubble Tea v2 and lipglo
 
 **Workflow**
 
-- Before completing: `go vet ./...` and `go test ./internal/<pkg>/...` for each touched package.
-- Rust: `just rs-check`, `just rs-build`, `just rs-run` (or `cargo test`, `cargo build --release`, `cargo run -- -print` in `rust/`).
-- Snapshot check without the TUI: `go run ./cmd/go-teams -print`.
+- Before completing: `just build` (`cargo build --release`) and `just check` (`cargo test`).
+- Snapshot check without the TUI: `just run -print` (or `cargo run -- -print`).
+- Archived Go code only: `cd archive/go && go vet ./... && go test ./...`.
 
 **Rules**
 
@@ -23,7 +23,7 @@ Read-only terminal UI showing agent team state: Go with Bubble Tea v2 and lipglo
 **Context maintenance**
 
 - A decision that changes architecture, data sources, packages, flags, lanes or the state model updates the affected `.agent/` files in the same change:
-  - `ARCHITECTURE.md`: packages and data flow.
+  - `ARCHITECTURE.md`: modules and data flow.
   - `ROUTING.md`: rows for moved, new or deleted files.
   - `CONVENTIONS.md`: new or changed conventions.
   - `context/*.md`: resolve or record open decisions, and tick completed migration steps.

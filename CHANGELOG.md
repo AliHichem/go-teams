@@ -6,6 +6,25 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
+Rust becomes the main implementation. From this release on, the version
+lives in `Cargo.toml` (`[package].version`) and is what the binary
+reports.
+
+### Added
+
+- Rust port (ratatui + crossterm) with the full TUI, and `rs-` justfile
+  recipes alongside the Go ones.
+- `-print` snapshot mode (`-tail N` records per agent) for headless
+  checks without the TUI.
+
+### Changed
+
+- Rust is the main implementation; the Go implementation is archived
+  (deleted in `0.7.0`). The deprecated shared work-log input is gone for
+  good.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

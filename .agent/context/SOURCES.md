@@ -1,7 +1,7 @@
 # Data sources
 
 ## Live processes (current input)
-- `internal/discover` reads `/proc/<pid>/cmdline` and `/proc/<pid>/cwd`. A process is an omp session when the argv[0] base is `omp` and argv[1] does not start with `__omp_` (internal workers).
+- `src/discover.rs` reads `/proc/<pid>/cmdline` and `/proc/<pid>/cwd`. A process is an omp session when the argv[0] base is `omp` and argv[1] does not start with `__omp_` (internal workers).
 - Transcript: the file in `~/.omp/agent/terminal-sessions/pts-<n>` line 2, where `<n>` is the process's pts from `/proc/<pid>/stat` tty_nr (major 136). omp rewrites that file when a session starts inside a running process, so it is the only source that follows a new session. A process with no pts, or no map entry, falls back to the path after `--restore` (or `--restore=<path>`). A bare `omp` with neither has no transcript; it is shown by PID and cwd only.
 - Why: an in-process new session (verified 2026-12-24) keeps the launch argv, so argv named a transcript last written hours earlier and the live agent showed idle. The map entry for pid 497341 was written at the switch (06:56:31) and matched the live file.
 - Readers are keyed by transcript path and rescanned each poll. A reused PID shows its current map entry or argv; there is no start-time check.
@@ -9,7 +9,7 @@
 ## Transcripts (omp sessions)
 - Layout: `~/.omp/agent/sessions/<cwd-slug>/<timestamp>_<sessionId>.jsonl`. Slug is the cwd with `/` replaced by `-`, e.g. `--app-ai-playground-david--`.
 - Only `message` and `custom_message` records are kept. Thinking parts are dropped. Content is a string or an array whose text parts are joined.
-- `sessions.Reader.Next()` returns records appended since the last call. `Restarted()` is true after truncation or replacement, and the reader starts over.
+- `sessions::Reader::read_new()` returns records appended since the last call. `restarted()` is true after truncation or replacement, and the reader starts over.
 
 ## Peers registry (target input)
 `agent://peers?all&json` returns running omp sessions across folders. `agent://peers` without `all` covers the current folder only. It resolves only inside the omp runtime; no CLI exposes it in omp v19.8.12 (`omp peers` is read as a prompt message).
@@ -17,7 +17,7 @@
 Fields per entry:
 - `pid`, `project`, `cwd`, `sessionId`
 - `sessionFile`: absolute path to the transcript JSONL
-- `status`: always `running` in observed data. It means the process is alive, not busy. Observed `lastActivity` was over 22h old on a `running` session. Working/waiting is derived from the transcript via `internal/status`.
+- `status`: always `running` in observed data. It means the process is alive, not busy. Observed `lastActivity` was over 22h old on a `running` session. Working/waiting is derived from the transcript via `src/status.rs`.
 - `lastActivity`: epoch milliseconds
 - `title`: nullable
 - `agents`: subagents. Always empty in observed data.

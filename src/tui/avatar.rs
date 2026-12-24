@@ -1,7 +1,7 @@
 //! Avatar pictures and their placement: one embedded PNG per worktree dir
 //! name, decoded once at start-up with rounded corners, and placed on the
-//! cells the view reserves. See `internal/tui/avatars/README.md` for the
-//! artwork and its generation.
+//! cells the view reserves. See `avatars/README.md` for the artwork and its
+//! generation.
 
 use std::io::Cursor;
 
