@@ -1,10 +1,9 @@
-//! Rendering for the two views. The board view is the default: a top bar, the
-//! agents pane (each agent a selectable card, the selected one marked by a
-//! thick green bar on its left), the selected session's conversation as
-//! chat, and the selected session's details, plus a full-width TIMELINE
-//! pane underneath with one lane per agent. The list view has the session
-//! list on the left and the selected session's details and conversation on
-//! the right.
+//! Rendering. The board view: a top bar, the agents pane (each agent a
+//! selectable card, the selected one marked by a thick green bar on its
+//! left), the selected session's conversation as chat, and the selected
+//! session's details, plus a full-width TIMELINE pane underneath with one
+//! lane per agent. Tab cycles keyboard focus between the four panes; the
+//! focused pane's border is highlighted.
 
 use std::time::{Duration, SystemTime};
 
@@ -21,7 +20,10 @@ use super::avatar::{
 use super::text::{
     clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap,
 };
-use super::{App, AGENTS_W, HINTS_BOARD, HINTS_CHAT, MAX_LIST, SESSION_W, STACK_BELOW};
+use super::{
+    App, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_SESSION, HINTS_TIMELINE, SESSION_W,
+    STACK_BELOW,
+};
 use crate::model::Agent;
 use crate::sessions::Record;
 use crate::status::State;
@@ -37,11 +39,15 @@ const CARD_H: i32 = 6;
 /// Renders the app's current view into `frame` and returns the avatar
 /// placements of the frame.
 pub(super) fn render(app: &App, frame: &mut Frame) -> Vec<Placement> {
-    if app.board_mode {
-        board_view(app, frame)
+    board_view(app, frame)
+}
+
+/// The border style for a pane: highlighted while it has keyboard focus.
+fn pane_border(app: &App, pane: Focus) -> Style {
+    if app.focus == pane {
+        app.styles.focus_border()
     } else {
-        list_view(app, frame);
-        Vec::new()
+        app.styles.border()
     }
 }
 
@@ -63,7 +69,12 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     if let Some(err) = &app.err {
         draw_line(frame, rect(0, 1 + body_h + tl_h, width, 1), err_line(app, err, width));
     }
-    let hints = if app.chat_focus { HINTS_CHAT } else { HINTS_BOARD };
+    let hints = match app.focus {
+        Focus::Chat => HINTS_CHAT,
+        Focus::Session => HINTS_SESSION,
+        Focus::Timeline => HINTS_TIMELINE,
+        Focus::Agents => HINTS_BOARD,
+    };
     draw_line(
         frame,
         rect(0, height - 1, width, 1),
@@ -100,7 +111,7 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
             top + agents_h + chat_h,
             width,
             sess_h,
-            app.styles.border(),
+            pane_border(app, Focus::Session),
             session_rows(app, width - 2, sess_h - 2),
         );
         return imgs;
@@ -116,7 +127,7 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
         top,
         right_w,
         h,
-        app.styles.border(),
+        pane_border(app, Focus::Session),
         session_rows(app, right_w - 2, h - 2),
     );
     imgs
@@ -143,7 +154,7 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(app.styles.border());
+        .border_style(pane_border(app, Focus::Agents));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.is_empty() {
@@ -361,7 +372,7 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(app.styles.border())
+        .border_style(pane_border(app, Focus::Timeline))
         .title(" TIMELINE ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -602,11 +613,7 @@ fn badge_style(app: &App, s: State) -> Style {
 /// the bubbles, and a disabled input line. The border is highlighted while
 /// the chat has focus. Returns the avatar slots relative to the pane's border.
 fn chat_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Slot> {
-    let border = if app.chat_focus {
-        app.styles.focus_border()
-    } else {
-        app.styles.border()
-    };
+    let border = pane_border(app, Focus::Chat);
     let (bubbles, mut slots) = chat_rows(app, w - 2, h - 4);
     let mut rows = Vec::with_capacity(bubbles.len() + 2);
     rows.push(chat_header(app));
@@ -819,7 +826,7 @@ fn session_rows(app: &App, w: i32, room: i32) -> Vec<Line<'static>> {
     } else {
         ag.session.path.as_str()
     };
-    let rows: Vec<Line<'static>> = vec![
+    let mut rows: Vec<Line<'static>> = vec![
         Line::from(Span::styled(
             clip(&format!("SESSION {}", ag.name), w),
             app.styles.bold(),
@@ -832,6 +839,8 @@ fn session_rows(app: &App, w: i32, room: i32) -> Vec<Line<'static>> {
         Line::from(clip(&kv("started", &stamp(ag.session.started.as_ref())), w)),
         Line::from(clip(&kv("modified", &stamp_system(ag.session.modified)), w)),
     ];
+    let skip = app.sess_back.min(rows.len());
+    rows.drain(0..skip);
     fit(rows, room)
 }
 
@@ -846,100 +855,6 @@ fn err_line(app: &App, err: &str, width: i32) -> Line<'static> {
         format!("error: {}", one_line(err, width.max(0) as usize)),
         app.styles.err(),
     ))
-}
-
-/// The session rows, windowed so the selected row stays visible.
-fn list_rows(app: &App, w: i32, h: i32) -> Vec<Line<'static>> {
-    if app.agents.is_empty() {
-        return vec![Line::from(clip("no sessions", w))];
-    }
-    if h <= 0 {
-        return Vec::new();
-    }
-    let start = if app.sel >= h as usize {
-        app.sel - h as usize + 1
-    } else {
-        0
-    };
-    let end = (start + h as usize).min(app.agents.len());
-    let mut rows = Vec::with_capacity(end - start);
-    for i in start..end {
-        let ag = &app.agents[i];
-        let row = clip(
-            &format!("{:<8} {:<7} {}", ag.state.as_str(), ag.pid, ag.name),
-            w,
-        );
-        if i == app.sel {
-            rows.push(Line::from(Span::styled(row, app.styles.sel())));
-        } else {
-            rows.push(Line::from(row));
-        }
-    }
-    rows
-}
-
-/// The last `h` lines of the selected session: header, transcript, then the
-/// newest conversation messages that fit.
-fn detail_rows(app: &App, w: i32, h: i32) -> Vec<Line<'static>> {
-    if app.agents.is_empty() {
-        return Vec::new();
-    }
-    let ag = &app.agents[app.sel];
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    lines.push(Line::from(Span::styled(
-        clip(&format!("{}  {}", ag.name, ag.key), w),
-        app.styles.bold(),
-    )));
-    lines.push(Line::from(clip(
-        &format!("state {}   pid {}", ag.state.as_str(), ag.pid),
-        w,
-    )));
-    lines.push(Line::from(clip(&format!("cwd {}", ag.cwd), w)));
-    let transcript = if ag.session.path.is_empty() {
-        "none".to_string()
-    } else {
-        ag.session.path.clone()
-    };
-    lines.push(Line::from(clip(&format!("transcript {transcript}"), w)));
-    lines.push(Line::default());
-    lines.push(Line::from(Span::styled(
-        clip(&format!("conversation ({})", ag.session.records.len()), w),
-        app.styles.bold(),
-    )));
-
-    let room = (h - lines.len() as i32).max(0);
-    lines.extend(tail_convo(&ag.session.records, w, room));
-    let h = h.max(0) as usize;
-    if lines.len() > h {
-        let drop = lines.len() - h;
-        lines.drain(0..drop);
-    }
-    lines
-}
-
-/// The newest messages that fit in `room` lines, oldest first.
-fn tail_convo(recs: &[Record], w: i32, room: i32) -> Vec<Line<'static>> {
-    if room <= 0 {
-        return Vec::new();
-    }
-    let mut tail: Vec<Line<'static>> = recs
-        .iter()
-        .rev()
-        .take(room as usize)
-        .map(|r| convo_line(r, w))
-        .collect();
-    tail.reverse();
-    tail
-}
-
-fn convo_line(r: &Record, w: i32) -> Line<'static> {
-    let line = format!(
-        "  {}  {:<13} {}",
-        stamp(r.time.as_ref()),
-        r.role,
-        one_line(&preview(&r.text), 0)
-    );
-    Line::from(clip(&line, w))
 }
 
 /// Truncates rows to `n` lines.
@@ -982,42 +897,6 @@ fn draw_pane(
     frame.render_widget(block, area);
     if !inner.is_empty() {
         frame.render_widget(Paragraph::new(rows), inner);
-    }
-}
-
-/// The list view: the session list on the left, the selected session's
-/// details and conversation on the right, and the error line underneath.
-fn list_view(app: &App, frame: &mut Frame) {
-    let width = frame.area().width as i32;
-    let height = frame.area().height as i32;
-    if width == 0 {
-        return;
-    }
-    let left_w = MAX_LIST.min(width / 3);
-    let right_w = width - left_w;
-    let body_h = (height - 1).max(3); // last line is the status
-    let inner_h = body_h - 2; // minus the border
-
-    draw_pane(
-        frame,
-        0,
-        0,
-        left_w,
-        body_h,
-        app.styles.border(),
-        list_rows(app, left_w - 2, inner_h),
-    );
-    draw_pane(
-        frame,
-        left_w,
-        0,
-        right_w,
-        body_h,
-        app.styles.border(),
-        detail_rows(app, right_w - 2, inner_h),
-    );
-    if let Some(err) = &app.err {
-        draw_line(frame, rect(0, body_h, width, 1), err_line(app, err, width));
     }
 }
 

@@ -1,13 +1,12 @@
-//! Shows the running omp sessions in two modes. The board view is the default:
-//! a top bar, then three panes: the selectable agents list (each session a
-//! card, the selected one with a thick green bar on its left), the selected
-//! session's conversation as chat, and the selected session's details, with
-//! a full-width timeline of every agent's activity underneath. The
-//! list view has the session list on the left and the selected session's
-//! details and conversation on the right. Tab switches between them. Terminals
-//! narrower than [STACK_BELOW] stack the board panes. The feed is polled, so
-//! sessions appear and exit, and new transcript messages appear, without a
-//! restart.
+//! Shows the running omp sessions: a top bar, then three panes (the
+//! selectable agents list, each session a card with a thick green bar on
+//! its left when selected; the selected session's conversation as chat;
+//! and the selected session's details), with a full-width timeline of
+//! every agent's activity underneath. Tab cycles keyboard focus between
+//! the panes (the focused pane's border is highlighted); up/down then act
+//! on the focused pane. Terminals narrower than [STACK_BELOW] stack the
+//! panes. The feed is polled, so sessions appear and exit, and new
+//! transcript messages appear, without a restart.
 
 mod avatar;
 mod kitty;
@@ -29,8 +28,6 @@ use avatar::{Avatar, Placement};
 
 /// Time between feed polls.
 pub const POLL_EVERY: Duration = Duration::from_millis(500);
-/// List view left pane width cap, columns.
-const MAX_LIST: i32 = 40;
 /// Board panes stack vertically narrower than this, columns.
 const STACK_BELOW: i32 = 100;
 /// Board agents pane width cap, columns. The pane takes at most 40% of the width.
@@ -38,7 +35,9 @@ const AGENTS_W: i32 = 56;
 /// Board session details pane width cap, columns.
 const SESSION_W: i32 = 36;
 const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [t] Timeline  [q] Quit";
-const HINTS_CHAT: &str = "[^/v] Scroll  [c/esc] Leave chat  [Tab] Switch Pane  [q] Quit";
+const HINTS_CHAT: &str = "[^/v] Scroll  [Tab] Switch Pane  [c/esc] Agents  [q] Quit";
+const HINTS_SESSION: &str = "[^/v] Scroll  [Tab] Switch Pane  [esc] Agents  [q] Quit";
+const HINTS_TIMELINE: &str = "[^/v] Navigate  [t] Collapse  [Tab] Switch Pane  [q] Quit";
 
 /// Whether styled output (colour, bold, reverse) is emitted, given NO_COLOR
 /// and TERM. The Go tool overrides termenv's CI-forced Ascii profile; ratatui
@@ -69,14 +68,6 @@ impl Styles {
     pub(super) fn bold(self) -> Style {
         if self.colour {
             Style::default().add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-        }
-    }
-
-    pub(super) fn sel(self) -> Style {
-        if self.colour {
-            Style::default().add_modifier(Modifier::REVERSED)
         } else {
             Style::default()
         }
@@ -174,16 +165,38 @@ fn run_loop(
     }
 }
 
-/// The TUI's state: the feed, the folded agents, the selection and view mode.
+/// Which pane currently has keyboard focus. Tab cycles through them in
+/// declaration order; the focused pane's border is highlighted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Focus {
+    Agents,
+    Chat,
+    Session,
+    Timeline,
+}
+
+impl Focus {
+    fn next(self) -> Focus {
+        match self {
+            Focus::Agents => Focus::Chat,
+            Focus::Chat => Focus::Session,
+            Focus::Session => Focus::Timeline,
+            Focus::Timeline => Focus::Agents,
+        }
+    }
+}
+
+/// The TUI's state: the feed, the folded agents, the selection and focus.
 pub struct App {
     feed: Feed,
     agents: Vec<Agent>,
     sel: usize,
     err: Option<String>,
-    board_mode: bool,
-    chat_focus: bool,
+    focus: Focus,
     /// Messages scrolled back from the newest.
     chat_back: usize,
+    /// Session detail rows scrolled past the top.
+    sess_back: usize,
     /// The timeline pane expanded (tall, two-row lanes) instead of a strip.
     tl_expanded: bool,
     /// Generated pictures, cached by dir name; grows as new agents appear.
@@ -203,9 +216,9 @@ impl App {
             agents: Vec::new(),
             sel: 0,
             err: None,
-            board_mode: true,
-            chat_focus: false,
+            focus: Focus::Agents,
             chat_back: 0,
+            sess_back: 0,
             tl_expanded: false,
             pics: Vec::new(),
             id_base: avatar::id_base(),
@@ -239,16 +252,19 @@ impl App {
         match key.code {
             KeyCode::Char('q') if plain => return true,
             KeyCode::Tab if plain => {
-                self.board_mode = !self.board_mode;
-                self.chat_focus = false;
+                self.focus = self.focus.next();
             }
-            KeyCode::Char('c') if plain && self.board_mode => {
-                self.chat_focus = !self.chat_focus;
+            KeyCode::Char('c') if plain => {
+                self.focus = if self.focus == Focus::Chat {
+                    Focus::Agents
+                } else {
+                    Focus::Chat
+                };
             }
-            KeyCode::Char('t') if plain && self.board_mode => {
+            KeyCode::Char('t') if plain => {
                 self.tl_expanded = !self.tl_expanded;
             }
-            KeyCode::Esc if plain && self.board_mode => self.chat_focus = false,
+            KeyCode::Esc if plain => self.focus = Focus::Agents,
             KeyCode::Up if plain => self.up_or_scroll(),
             KeyCode::Char('k') if plain => self.up_or_scroll(),
             KeyCode::Down if plain => self.down_or_scroll(),
@@ -262,24 +278,29 @@ impl App {
         false
     }
 
-    /// Up on the board: scrolls the chat back when it has focus, else moves the
-    /// selection up. In the list view it always moves the selection.
+    /// Up: scrolls the focused pane (chat back; session details towards
+    /// the top), or moves the selection up when Agents or Timeline has
+    /// focus.
     fn up_or_scroll(&mut self) {
-        if self.board_mode && self.chat_focus {
-            self.scroll(1);
-        } else {
-            self.move_sel(0, -1);
+        match self.focus {
+            Focus::Chat => self.scroll(1),
+            Focus::Session => self.scroll_session(-1),
+            _ => self.move_sel(0, -1),
         }
     }
 
-    /// Down on the board: scrolls the chat forward when it has focus, else
-    /// moves the selection down. In the list view it always moves the selection.
+    /// Down: the forward counterpart of [`Self::up_or_scroll`].
     fn down_or_scroll(&mut self) {
-        if self.board_mode && self.chat_focus {
-            self.scroll(-1);
-        } else {
-            self.move_sel(0, 1);
+        match self.focus {
+            Focus::Chat => self.scroll(-1),
+            Focus::Session => self.scroll_session(1),
+            _ => self.move_sel(0, 1),
         }
+    }
+
+    /// Scrolls the session details by `dir` rows, clamped to the row count.
+    fn scroll_session(&mut self, dir: isize) {
+        self.sess_back = clamp(self.sess_back as isize + dir, 8);
     }
 
     /// Generates (once) the picture of every current agent's worktree dir.
@@ -335,6 +356,7 @@ impl App {
         let next = clamp(self.sel as isize + delta, self.agents.len());
         if next != self.sel {
             self.chat_back = 0;
+            self.sess_back = 0;
         }
         self.sel = next;
     }
@@ -379,7 +401,6 @@ mod tests {
             agent("Review jon", "s2", 2, "/app/x/jon", State::Waiting),
             agent("Review lili", "s3", 3, "/app/x/lili", State::Idle),
         ];
-        app.board_mode = true;
         app.styles = Styles::new(true);
         app.kitty = false;
         app
@@ -649,39 +670,37 @@ mod tests {
     }
 
     #[test]
-    fn list_view_draws_sessions_and_details() {
-        let mut app = board_app();
-        app.board_mode = false;
-        app.sel = 1;
-        let lines = render(&mut app, 120, 30);
-        assert!(lines.iter().any(|l| l.contains("Review jon")));
-        assert!(lines.iter().any(|l| l.contains("state waiting   pid 2")));
-        assert!(lines.iter().any(|l| l.contains("conversation (0)")));
-    }
-
-    #[test]
-    fn keys_switch_views_toggle_chat_and_quit() {
+    fn tab_cycles_pane_focus_and_keys_act_on_it() {
         let mut app = board_app();
         let press = |app: &mut App, code: KeyCode| {
             app.on_key(KeyEvent::new(code, KeyModifiers::NONE))
         };
-        // Tab switches to list view and drops chat focus.
-        app.chat_focus = true;
-        assert!(!press(&mut app, KeyCode::Tab));
-        assert!(!app.board_mode);
-        assert!(!app.chat_focus);
-        // Tab back; c toggles chat focus; esc leaves it.
-        assert!(!press(&mut app, KeyCode::Tab));
-        assert!(app.board_mode);
+        assert_eq!(app.focus, Focus::Agents);
+        // Tab cycles Agents -> Chat -> Session -> Timeline -> Agents.
+        for want in [Focus::Chat, Focus::Session, Focus::Timeline, Focus::Agents] {
+            assert!(!press(&mut app, KeyCode::Tab));
+            assert_eq!(app.focus, want);
+        }
+        // c jumps to the chat pane and back to Agents; esc returns to Agents.
         assert!(!press(&mut app, KeyCode::Char('c')));
-        assert!(app.chat_focus);
+        assert_eq!(app.focus, Focus::Chat);
+        assert!(!press(&mut app, KeyCode::Char('c')));
+        assert_eq!(app.focus, Focus::Agents);
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Session);
         assert!(!press(&mut app, KeyCode::Esc));
-        assert!(!app.chat_focus);
-        // In the list view, down moves the selection.
+        assert_eq!(app.focus, Focus::Agents);
+        // Down moves the selection with Agents focused…
+        assert!(!press(&mut app, KeyCode::Down));
+        assert_eq!(app.sel, 1);
+        // …scrolls the session pane with Session focused…
+        press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
         assert!(!press(&mut app, KeyCode::Down));
         assert_eq!(app.sel, 1);
-        // q and ctrl+c quit.
+        assert_eq!(app.sess_back, 1);
+        // …and q and ctrl+c quit.
         assert!(press(&mut app, KeyCode::Char('q')));
         assert!(app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
     }
@@ -693,7 +712,7 @@ mod tests {
             Record { time: None, role: "user".into(), text: "one".into() },
             Record { time: None, role: "assistant".into(), text: "two".into() },
         ]);
-        app.chat_focus = true;
+        app.focus = Focus::Chat;
         app.scroll(5);
         assert_eq!(app.chat_back, 1);
         app.scroll(-5);
