@@ -14,4 +14,4 @@
 ## Checks
 
 - `go vet ./...` and `go test ./internal/<pkg>/...` for touched packages.
-- No Makefile, scripts or lint config exist. Do not invent them.
+- Build, run and check through `justfile` (`just build`, `just run`, `just check`). No other scripts, Makefile or lint config exist. Do not invent them.
