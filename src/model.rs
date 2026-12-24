@@ -16,6 +16,8 @@ pub struct Agent {
     pub cwd: String,
     /// Trimmed title, else the base of cwd.
     pub name: String,
+    /// Model of the session's newest assistant message; empty if none yet.
+    pub model: String,
     pub state: State,
     /// Transcript the conversation comes from; default when the process has none.
     pub session: Session,
@@ -49,6 +51,7 @@ pub fn fold(live: &[LiveSession], now: SystemTime) -> Vec<Agent> {
                 } else {
                     name.to_string()
                 },
+                model: s.model.clone(),
                 state: status::classify(&s.last, s.modified, now),
                 session: s.clone(),
             }

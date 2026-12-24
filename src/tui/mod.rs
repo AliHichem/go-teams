@@ -34,10 +34,10 @@ const STACK_BELOW: i32 = 100;
 const AGENTS_W: i32 = 56;
 /// Board session details pane width cap, columns.
 const SESSION_W: i32 = 36;
-const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [t] Timeline  [q] Quit";
+const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [q] Quit";
 const HINTS_CHAT: &str = "[^/v] Scroll  [Tab] Switch Pane  [c/esc] Agents  [q] Quit";
 const HINTS_SESSION: &str = "[^/v] Scroll  [Tab] Switch Pane  [esc] Agents  [q] Quit";
-const HINTS_TIMELINE: &str = "[^/v] Navigate  [t] Collapse  [Tab] Switch Pane  [q] Quit";
+const HINTS_TIMELINE: &str = "[^/v] Navigate  [Tab] Switch Pane  [q] Quit";
 
 /// Whether styled output (colour, bold, reverse) is emitted, given NO_COLOR
 /// and TERM. The Go tool overrides termenv's CI-forced Ascii profile; ratatui
@@ -197,8 +197,6 @@ pub struct App {
     chat_back: usize,
     /// Session detail rows scrolled past the top.
     sess_back: usize,
-    /// The timeline pane expanded (tall, two-row lanes) instead of a strip.
-    tl_expanded: bool,
     /// Generated pictures, cached by dir name; grows as new agents appear.
     pics: Vec<Avatar>,
     id_base: u32,
@@ -219,7 +217,6 @@ impl App {
             focus: Focus::Agents,
             chat_back: 0,
             sess_back: 0,
-            tl_expanded: false,
             pics: Vec::new(),
             id_base: avatar::id_base(),
             kitty: kitty::use_kitty(),
@@ -261,9 +258,6 @@ impl App {
                     Focus::Chat
                 };
             }
-            KeyCode::Char('t') if plain => {
-                self.tl_expanded = !self.tl_expanded;
-            }
             KeyCode::Esc if plain => self.focus = Focus::Agents,
             KeyCode::Up if plain => self.up_or_scroll(),
             KeyCode::Char('k') if plain => self.up_or_scroll(),
@@ -300,7 +294,7 @@ impl App {
 
     /// Scrolls the session details by `dir` rows, clamped to the row count.
     fn scroll_session(&mut self, dir: isize) {
-        self.sess_back = clamp(self.sess_back as isize + dir, 8);
+        self.sess_back = clamp(self.sess_back as isize + dir, 9);
     }
 
     /// Generates (once) the picture of every current agent's worktree dir.
@@ -388,6 +382,7 @@ mod tests {
             pid,
             cwd: cwd.into(),
             name: name.into(),
+            model: String::new(),
             state,
             session: Session::default(),
         }
@@ -636,37 +631,31 @@ mod tests {
             rec(300, "assistant"),
             rec(120, "toolResult"),
         ]);
+        app.agents[0].model = "claude-haiku-5-5".into();
+        // Give jon a short mid-axis card so gridlines show in his idle track.
+        app.agents[1].session.started = Some(dt(now - Duration::from_secs(500)));
+        app.agents[1].session.modified = Some(now - Duration::from_secs(400));
         let lines = render(&mut app, 120, 40);
         assert!(lines.iter().any(|l| l.contains("TIMELINE")), "no timeline title");
         assert!(lines.iter().any(|l| l.contains('┬')), "no axis ticks");
-        // Lane rows carry the dir labels and heavy activity bars.
-        assert!(lines.iter().any(|l| l.contains("mveek") && l.contains('━')), "no mveek lane");
-        // Untouched agents still get a lane (here: no times).
+        // Lanes are rounded cards: corners, gridlines, and the model, the
+        // newest record and the legend inside/next to the card.
+        assert!(lines.iter().any(|l| l.contains('╭') && l.contains('╮')), "no card top edge");
+        assert!(lines.iter().any(|l| l.contains('╰') && l.contains('╯')), "no card bottom edge");
+        assert!(lines.iter().any(|l| l.contains('┆')), "no gridlines");
+        assert!(
+            lines.iter().any(|l| l.contains("claude-haiku-5-5")),
+            "no model in card"
+        );
+        assert!(lines.iter().any(|l| l.contains("mveek")), "no mveek lane");
         assert!(lines.iter().any(|l| l.contains("jon")), "no jon lane");
+        assert!(lines.iter().any(|l| l.contains("idle track")), "no legend");
         // Position mapping clamps and hits the ends.
         let (t0, t1) = (now - Duration::from_secs(600), now);
         assert_eq!(view::tl_pos(t0, t0, t1, 101), 0);
         assert_eq!(view::tl_pos(t1, t0, t1, 101), 100);
         assert_eq!(view::tl_pos(t0 - Duration::from_secs(60), t0, t1, 101), 0);
         assert_eq!(view::tl_pos(t1 + Duration::from_secs(60), t0, t1, 101), 100);
-        // Expanded mode: gridlines, a detail row per lane, and a legend.
-        // Give jon a short mid-axis bar so gridlines show in his idle track.
-        app.agents[1].session.started = Some(dt(now - Duration::from_secs(500)));
-        app.agents[1].session.modified = Some(now - Duration::from_secs(400));
-        app.tl_expanded = true;
-        let lines = render(&mut app, 120, 40);
-        assert!(lines.iter().any(|l| l.contains('┆')), "no gridlines when expanded");
-        assert!(
-            lines.iter().any(|l| l.contains("toolResult")),
-            "no detail row when expanded"
-        );
-        assert!(
-            lines.iter().any(|l| l.contains("(t to collapse)")),
-            "no legend when expanded"
-        );
-        // `t` toggles it back off.
-        assert!(!app.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE)));
-        assert!(!app.tl_expanded);
     }
 
     #[test]
@@ -694,7 +683,7 @@ mod tests {
         }
         let buf = render_buffer(&mut app, 120, 40);
         assert!(thumb_on(&buf, 47, 1, 30), "no agents thumb on overflow");
-        assert!(thumb_on(&buf, 119, 26, 38), "no timeline thumb on overflow");
+        assert!(thumb_on(&buf, 119, 15, 30), "no timeline thumb on overflow");
 
         // A long conversation overflows the chat pane (right border col 83).
         let mut app = board_app();

@@ -42,6 +42,8 @@ pub struct Session {
     pub cwd: String,
     /// Latest title record; empty if none.
     pub title: String,
+    /// Model of the newest assistant message; empty if none seen.
+    pub model: String,
     pub started: Option<DateTime<FixedOffset>>,
     /// Transcript mtime at the last read.
     pub modified: Option<SystemTime>,
@@ -68,6 +70,7 @@ struct Wire {
 struct WireMessage {
     role: Option<String>,
     content: Option<Value>,
+    model: Option<String>,
 }
 
 /// Reads records appended to one transcript since the previous call. The header
@@ -77,6 +80,7 @@ pub struct Reader {
     pub id: String,
     pub cwd: String,
     pub title: String,
+    pub model: String,
     pub started: Option<DateTime<FixedOffset>>,
     pub modified: Option<SystemTime>,
     pub last: Turn,
@@ -89,6 +93,7 @@ impl Reader {
             id: String::new(),
             cwd: String::new(),
             title: String::new(),
+            model: String::new(),
             started: None,
             modified: None,
             last: Turn::default(),
@@ -107,6 +112,7 @@ impl Reader {
         if self.t.restarted() {
             self.last = Turn::default();
             self.title.clear();
+            self.model.clear();
         }
         self.modified = self.t.mod_time();
         let mut recs = Vec::new();
@@ -129,6 +135,11 @@ impl Reader {
                 "message" => {
                     let Some(m) = w.message else { continue };
                     let role = m.role.unwrap_or_default();
+                    if let Some(model) = &m.model {
+                        if !model.is_empty() {
+                            self.model = model.clone();
+                        }
+                    }
                     let (text, tools) = message_body(m.content.as_ref());
                     if matches!(role.as_str(), "user" | "assistant" | "toolResult") {
                         self.last = Turn { role: role.clone(), tool_calls: tools };
@@ -187,6 +198,26 @@ fn message_body(raw: Option<&Value>) -> (String, bool) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn reader_tracks_the_latest_assistant_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut f = std::fs::File::create(&path).unwrap();
+        writeln!(f, r#"{{"type":"session","id":"s1","cwd":"/app/x","timestamp":"2026-12-24T00:00:00Z"}}"#).unwrap();
+        writeln!(f, r#"{{"type":"message","message":{{"role":"user","content":"hi","timestamp":"2026-12-24T00:01:00Z"}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"message","message":{{"role":"assistant","model":"claude-haiku-5-5","provider":"opencode-go","content":[{{"type":"text","text":"hello"}}],"timestamp":"2026-12-24T00:02:00Z"}}}}"#).unwrap();
+        drop(f);
+        let s = load(&path).unwrap();
+        assert_eq!(s.model, "claude-haiku-5-5");
+        assert_eq!(s.id, "s1");
+    }
+}
+
 /// Reads a transcript file in full.
 pub fn load(path: &Path) -> io::Result<Session> {
     let mut r = Reader::new(path);
@@ -196,6 +227,7 @@ pub fn load(path: &Path) -> io::Result<Session> {
         id: r.id,
         cwd: r.cwd,
         title: r.title,
+        model: r.model,
         started: r.started,
         modified: r.modified,
         last: r.last,

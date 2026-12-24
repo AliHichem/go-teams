@@ -157,7 +157,7 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
             top + agents_h + chat_h + 1,
             sess_h - 2,
             Focus::Session,
-            8,
+            9,
             (sess_h - 2).max(0) as usize,
             app.sess_back,
         );
@@ -184,7 +184,7 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
         top + 1,
         h - 2,
         Focus::Session,
-        8,
+        9,
         (h - 2).max(0) as usize,
         app.sess_back,
     );
@@ -338,23 +338,15 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
 
 /// Column width of the timeline lane labels (worktree dir names).
 const TL_GUTTER: i32 = 14;
-/// Most lanes the strip timeline shows at once; the rest window around the
+/// Most lanes the timeline shows at once; the rest window around the
 /// selection like the agent cards.
-const TL_MAX_LANES: i32 = 8;
-/// Most lanes the expanded timeline shows at once (two rows per lane).
-const TL_EXPANDED_MAX_LANES: i32 = 12;
+const TL_MAX_LANES: i32 = 12;
 
-/// Height of the timeline pane. Strip: border, axis row, and one row per
-/// visible lane, capped at a third of the screen. Expanded (`t`): two rows
-/// per lane plus axis and legend, up to three fifths of the screen.
+/// Height of the timeline pane: three rows per lane (a rounded activity
+/// card) plus axis and legend, up to three fifths of the screen.
 fn timeline_height(app: &App, frame_h: i32) -> i32 {
-    let strip = ((app.agents.len() as i32).min(TL_MAX_LANES) + 3).min((frame_h / 3).max(3));
-    if !app.tl_expanded {
-        return strip;
-    }
-    let want = (app.agents.len() as i32).min(TL_EXPANDED_MAX_LANES) * 3 + 3;
-    let cap = (frame_h * 3 / 5).max(strip);
-    want.min(cap)
+    let want = (app.agents.len() as i32).min(TL_MAX_LANES) * 3 + 4;
+    want.min((frame_h * 3 / 5).max(3))
 }
 
 fn stamp_hm(t: SystemTime) -> String {
@@ -481,26 +473,20 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         Span::raw(" ".repeat(TL_GUTTER as usize)),
         Span::styled(axis_text, app.styles.dim()),
     ]));
-    // Rows left under the axis: in expanded mode each lane takes three rows
-    // (bar, detail, spacer) and the last row is the legend.
-    let lane_room = if app.tl_expanded {
-        ((inner.height as i32 - 2).max(0) / 3) as usize
-    } else {
-        (inner.height as i32 - 1).max(0) as usize
-    };
-    let (lanes, lane_start, lane_visible) = timeline_lanes(app, plot_w, range, lane_room, app.tl_expanded);
+    // Rows left under the axis: each lane is a three-row card, and the last
+    // row is the legend.
+    let lane_room = ((inner.height as i32 - 2).max(0) / 3) as usize;
+    let (lanes, lane_start, lane_visible) = timeline_lanes(app, plot_w, range, lane_room);
     for line in lanes {
         rows.push(line);
     }
-    if app.tl_expanded {
-        rows.push(Line::from(Span::styled(
-            clip(
-                "● user  ◆ assistant  ▲ toolResult  ━ active  ─ idle track  (t to collapse)",
-                inner.width as i32,
-            ),
-            app.styles.dim(),
-        )));
-    }
+    rows.push(Line::from(Span::styled(
+        clip(
+            "● user  ◆ assistant  ▲ toolResult  ━ active  ─ idle track",
+            inner.width as i32,
+        ),
+        app.styles.dim(),
+    )));
     frame.render_widget(Paragraph::new(rows), inner);
     vscroll(
         app,
@@ -515,20 +501,18 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
     );
 }
 
-/// One lane row per visible agent, windowed around the selection.
+/// One rounded activity card (three rows) per visible agent, windowed
+/// around the selection: a top edge carrying the record markers, a middle
+/// row with the state icon, model, newest record and active duration, and
+/// a bottom edge. The card spans the agent's start..last-activity on a
+/// faint track with gridlines at the axis quarters.
 fn timeline_lanes(
     app: &App,
     plot_w: i32,
     range: Option<(SystemTime, SystemTime)>,
     lane_room: usize,
-    expanded: bool,
 ) -> (Vec<Line<'static>>, usize, usize) {
-    let max_lanes = if expanded {
-        TL_EXPANDED_MAX_LANES as usize
-    } else {
-        TL_MAX_LANES as usize
-    };
-    let visible = max_lanes.min(app.agents.len()).min(lane_room);
+    let visible = (TL_MAX_LANES as usize).min(app.agents.len()).min(lane_room);
     if app.agents.is_empty() || plot_w <= 0 {
         return (
             vec![Line::from(Span::styled("no sessions yet", app.styles.dim()))],
@@ -553,80 +537,120 @@ fn timeline_lanes(
         } else {
             app.styles.fg(sender_colour(dir))
         };
-        let mut spans = vec![Span::styled(label, label_style)];
         let Some((t0, t1)) = range else {
-            spans.push(Span::styled("— no times", app.styles.dim()));
-            rows.push(Line::from(spans));
+            rows.push(Line::from(vec![
+                Span::styled(label.clone(), label_style),
+                Span::styled("— no times", app.styles.dim()),
+            ]));
             continue;
         };
-        let mut cells: Vec<(char, Style)> = vec![('─', app.styles.dim()); plot_w as usize];
-        if expanded && plot_w > 2 {
-            // Vertical gridlines under the axis ticks.
-            for q in [1i32, 2, 3] {
-                cells[(plot_w * q / 4) as usize] = ('┆', app.styles.dim());
-            }
-        }
-        if let (Some(start_t), Some(last_t)) = (agent_start(ag), agent_last(ag)) {
-            let xa = tl_pos(start_t, t0, t1, plot_w);
-            let xb = tl_pos(last_t, t0, t1, plot_w);
-            let bar_style = badge_style(app, ag.state);
-            for cx in xa..=xb {
-                cells[cx as usize] = ('━', if i == app.sel { bar_style.add_modifier(ratatui::style::Modifier::BOLD) } else { bar_style });
-            }
-            // One marker per conversation record, by role.
-            for r in ag.session.records.iter() {
-                let Some(rt) = rec_time(r) else { continue };
-                let (glyph, style) = match r.role.as_str() {
-                    "user" => ('●', app.styles.fg(7)),
-                    "assistant" => ('◆', app.styles.fg(2)),
-                    "toolResult" => ('▲', app.styles.fg(6)),
-                    _ => ('■', app.styles.dim()),
-                };
-                cells[tl_pos(rt, t0, t1, plot_w) as usize] = (glyph, style);
-            }
-            // State icon at the last activity, and a tick at now when the
-            // agent has been quiet since.
-            let icon = match ag.state {
-                State::Working => '●',
-                State::Waiting => '◆',
-                State::Idle => '○',
-            };
-            cells[xb as usize] = (icon, bar_style);
-            let xn = tl_pos(SystemTime::now(), t0, t1, plot_w);
-            if xn > xb && ag.state == State::Idle {
-                cells[xn as usize] = ('│', app.styles.dim());
-            }
-        } else {
-            spans.push(Span::styled("— no times", app.styles.dim()));
-            rows.push(Line::from(spans));
+        let (Some(start_t), Some(last_t)) = (agent_start(ag), agent_last(ag)) else {
+            rows.push(Line::from(vec![
+                Span::styled(label.clone(), label_style),
+                Span::styled("— no times", app.styles.dim()),
+            ]));
             continue;
-        }
-        // Group consecutive cells of equal style into spans.
-        let mut cur = String::new();
-        let mut cur_style: Option<Style> = None;
-        for (ch, style) in cells {
-            if cur_style == Some(style) {
-                cur.push(ch);
-            } else {
-                if let Some(s) = cur_style {
-                    spans.push(Span::styled(std::mem::take(&mut cur), s));
+        };
+        let xa = tl_pos(start_t, t0, t1, plot_w);
+        let xb = tl_pos(last_t, t0, t1, plot_w).max(xa);
+        let card_w = xb - xa + 1;
+        let state_style = badge_style(app, ag.state);
+        let track = app.styles.dim();
+        // Top and bottom edges: track with gridlines, card corners and
+        // edges in the state colour, record markers on the top edge.
+        let mk_edge = |left: char, right: char, dots: bool| {
+            let mut cells: Vec<(char, Style)> = vec![('─', track); plot_w as usize];
+            if plot_w > 2 {
+                for q in [1i32, 2, 3] {
+                    cells[(plot_w * q / 4) as usize] = ('┆', track);
                 }
-                cur.push(ch);
-                cur_style = Some(style);
             }
-        }
-        if let Some(s) = cur_style {
-            spans.push(Span::styled(cur, s));
-        }
-        rows.push(Line::from(spans));
-        if expanded {
-            rows.push(timeline_detail(app, ag, plot_w));
-            if i + 1 < end {
-                rows.push(Line::raw(""));
+            cells[xa as usize] = (left, state_style);
+            if card_w > 1 {
+                for cx in (xa + 1)..xb {
+                    cells[cx as usize] = ('─', state_style);
+                }
+                cells[xb as usize] = (right, state_style);
             }
+            if dots {
+                for r in ag.session.records.iter() {
+                    let Some(rt) = rec_time(r) else { continue };
+                    let p = tl_pos(rt, t0, t1, plot_w);
+                    if p > xa && p < xb {
+                        let (glyph, style) = match r.role.as_str() {
+                            "user" => ('●', app.styles.fg(7)),
+                            "assistant" => ('◆', app.styles.fg(2)),
+                            "toolResult" => ('▲', app.styles.fg(6)),
+                            _ => ('■', track),
+                        };
+                        cells[p as usize] = (glyph, style);
+                    }
+                }
+            }
+            cells_to_line(" ".repeat(TL_GUTTER as usize), label_style, cells)
+        };
+        rows.push(mk_edge('╭', '╮', true));
+        // Middle row: card sides around the label text.
+        let icon = match ag.state {
+            State::Working => '●',
+            State::Waiting => '◆',
+            State::Idle => '○',
+        };
+        let model = if ag.model.is_empty() {
+            "—".to_string()
+        } else {
+            ag.model.clone()
+        };
+        let preview = match ag.session.records.last() {
+            Some(r) => one_line(&preview(&r.text), 0),
+            None => "no messages".to_string(),
+        };
+        let dur = if last_t > start_t {
+            format!(" · {}", dur_fmt(last_t.duration_since(start_t).unwrap_or_default()))
+        } else {
+            String::new()
+        };
+        let text = format!("{icon} {model} · {preview}{dur}");
+        let mut mid = vec![Span::styled(label.clone(), label_style)];
+        if xa > 0 {
+            mid.push(Span::raw(" ".repeat(xa as usize)));
         }
+        if card_w == 1 {
+            mid.push(Span::styled("│", state_style));
+        } else {
+            let inner_w = (card_w - 2).max(0);
+            let body = clip(&text, inner_w);
+            let body = format!("{body:<width$}", width = inner_w as usize);
+            mid.push(Span::styled("│", state_style));
+            mid.push(Span::raw(body));
+            mid.push(Span::styled("│", state_style));
+        }
+        rows.push(Line::from(mid));
+        rows.push(mk_edge('╰', '╯', false));
     }
     (rows, start, visible)
+}
+
+/// Groups styled cells into spans behind a label span.
+fn cells_to_line(label: String, label_style: Style, cells: Vec<(char, Style)>) -> Line<'static> {
+    let mut spans = vec![Span::styled(label, label_style)];
+    let mut cur = String::new();
+    let mut cur_style: Option<Style> = None;
+    for (ch, style) in cells {
+        if cur_style == Some(style) {
+            cur.push(ch);
+        } else {
+            if let Some(s) = cur_style {
+                spans.push(Span::styled(std::mem::take(&mut cur), s));
+            }
+            cur.push(ch);
+            cur_style = Some(style);
+        }
+    }
+    if let Some(s) = cur_style {
+        spans.push(Span::styled(cur, s));
+    }
+    Line::from(spans)
 }
 
 /// Compact duration: `45s`, `12m`, `1h05m`.
@@ -639,28 +663,6 @@ fn dur_fmt(d: Duration) -> String {
     } else {
         format!("{}h{:02}m", s / 3600, (s % 3600) / 60)
     }
-}
-
-/// The expanded mode's second lane row: the newest record and how long the
-/// session has been active.
-fn timeline_detail(app: &App, ag: &Agent, plot_w: i32) -> Line<'static> {
-    let detail = match ag.session.records.last() {
-        Some(r) => format!(
-            "↳ {} · {} · {}",
-            r.role,
-            one_line(&preview(&r.text), 0),
-            stamp(r.time.as_ref())
-        ),
-        None => "↳ no messages".to_string(),
-    };
-    let detail = match (agent_start(ag), agent_last(ag)) {
-        (Some(s), Some(l)) if l > s => format!("{detail} · {}", dur_fmt(l.duration_since(s).unwrap_or_default())),
-        _ => detail,
-    };
-    Line::from(vec![
-        Span::raw(" ".repeat(TL_GUTTER as usize)),
-        Span::styled(clip(&detail, plot_w), app.styles.dim()),
-    ])
 }
 
 /// The start of the session's newest message, or "no messages".
@@ -939,6 +941,10 @@ fn session_rows(app: &App, w: i32, room: i32) -> Vec<Line<'static>> {
         Line::from(clip(&kv("key", &ag.key), w)),
         Line::from(clip(&kv("pid", &ag.pid.to_string()), w)),
         Line::from(clip(&kv("state", ag.state.as_str()), w)),
+        Line::from(clip(
+            &kv("model", if ag.model.is_empty() { "-" } else { &ag.model }),
+            w,
+        )),
         Line::from(clip(&kv("cwd", &ag.cwd), w)),
         Line::from(clip(&kv("transcript", transcript), w)),
         Line::from(clip(&kv("started", &stamp(ag.session.started.as_ref())), w)),
