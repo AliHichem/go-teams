@@ -5,20 +5,20 @@ Single-process terminal UI. Bubble Tea runs the event loop. `feed` polls the inp
 ## Packages
 
 - **`cmd/go-teams`** flags (`-print`, `-tail N`), snapshot printer, entry to `tui.Run`.
-- **`internal/discover`** process scan of `/proc`: omp sessions with cwd and the `--restore` transcript path.
+- **`internal/discover`** process scan of `/proc`: omp sessions with cwd and their transcript path, from omp's terminal map (`~/.omp/agent/terminal-sessions`), else the `--restore` argv path.
 - **`internal/sessions`** transcript JSONL reader: `NewReader`, `Next`, `Restarted`, `Load`. Keeps `message` and `custom_message` records only.
 - **`internal/tail`** follows appended lines once each; reports truncation via `Restarted`.
 - **`internal/feed`** each `Poll` rescans processes and reads new transcript lines; `Live()` returns the sessions.
 - **`internal/model`** `Fold` turns live sessions into `Agent`s: keyed by session ID or `pid:<n>`, named by title or cwd base.
 - **`internal/status`** classifies an agent's state (working / waiting / idle) from its newest transcript turn.
 - **`internal/board`** groups agents into state lanes.
-- **`internal/tui`** views (board default, list on Tab), panes, chat bubbles, avatars, colours.
+- **`internal/tui`** views (board default, list on Tab), panes, chat bubbles, avatars, colours. Pictures use the Kitty graphics protocol when the host is kitty or Ghostty (TERM, TERM_PROGRAM or LC_TERMINAL), otherwise Bubble Tea's auto-detection. `GO_TEAMS_IMAGES=kitty` forces Kitty, e.g. in a container that drops the host name.
 
 ## Data flow
 
 ```
 /proc/<pid>/{cmdline,cwd} --► discover --► feed --► model.Fold --► board --► tui
-transcript (--restore path) --► sessions --► feed
+transcript (terminal map, else --restore path) --► sessions --► feed
 last turn --► status.Classify --► model.Fold
 ```
 

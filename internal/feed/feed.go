@@ -3,6 +3,9 @@
 package feed
 
 import (
+	"os"
+	"path/filepath"
+
 	"go-teams/internal/discover"
 	"go-teams/internal/sessions"
 )
@@ -10,6 +13,7 @@ import (
 // Feed is not safe for concurrent use; poll from one goroutine at a time.
 type Feed struct {
 	procRoot string
+	termDir  string                 // omp's terminal-to-transcript map; see discover.Scan
 	trs      map[string]*transcript // by transcript path, for the transcripts seen by the last Poll
 	live     []LiveSession          // omp processes seen by the last Poll
 }
@@ -27,16 +31,22 @@ type LiveSession struct {
 	Session sessions.Session
 }
 
-// New follows the omp processes under /proc.
+// New follows the omp processes under /proc, with transcripts resolved through
+// ~/.omp/agent/terminal-sessions.
 func New() *Feed {
-	return &Feed{procRoot: "/proc", trs: make(map[string]*transcript)}
+	home, _ := os.UserHomeDir()
+	return &Feed{
+		procRoot: "/proc",
+		termDir:  filepath.Join(home, ".omp", "agent", "terminal-sessions"),
+		trs:      make(map[string]*transcript),
+	}
 }
 
 // Poll scans the omp processes and reads what was appended to their transcripts
 // since the previous call. A failing transcript does not stop the others; the
 // first error is returned alongside the processes.
 func (f *Feed) Poll() error {
-	procs, err := discover.Scan(f.procRoot)
+	procs, err := discover.Scan(f.procRoot, f.termDir)
 	if err != nil {
 		return err
 	}

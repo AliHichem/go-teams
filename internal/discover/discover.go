@@ -1,9 +1,12 @@
 // Package discover finds running omp sessions by scanning the process table.
-// A session is an omp process. Its transcript is the path given to --restore in
-// its argv; a process without one is reported with an empty Path. Read-only.
+// A session is an omp process. Its transcript is the one omp writes now, from
+// omp's terminal map. The --restore path in argv is only the fallback: a
+// process that starts a new session keeps its launch argv. A process with
+// neither is reported with an empty Path. Read-only.
 package discover
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
@@ -17,12 +20,17 @@ import (
 type Process struct {
 	PID  int
 	Cwd  string // working directory of the process
-	Path string // transcript path from --restore; empty when the argv has none
+	Path string // transcript the process writes; empty when none is known
 }
 
+// ptsMajor is the device major of Linux pseudo-terminals (/dev/pts/N).
+const ptsMajor = 136
+
 // Scan lists the omp sessions under procRoot (normally /proc), sorted by PID.
-// Processes that exit or belong to another user during the scan are skipped.
-func Scan(procRoot string) ([]Process, error) {
+// termDir is omp's terminal-to-transcript map (normally
+// ~/.omp/agent/terminal-sessions); "" disables it. Processes that exit or belong
+// to another user during the scan are skipped.
+func Scan(procRoot, termDir string) ([]Process, error) {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
 		return nil, err
@@ -52,10 +60,73 @@ func Scan(procRoot string) ([]Process, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Process{PID: pid, Cwd: cwd, Path: restorePath(args)})
+		out = append(out, Process{PID: pid, Cwd: cwd, Path: transcriptPath(dir, termDir, args)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
 	return out, nil
+}
+
+// transcriptPath returns the transcript the process at procDir writes. omp
+// rewrites terminal-sessions/pts-<n> when a session starts, so the map names the
+// current transcript even after a new session replaced the one in argv.
+// Without a map entry it falls back to --restore, or "" when there is none.
+func transcriptPath(procDir, termDir string, args []string) string {
+	if n, ok := ptsNumber(procDir); ok {
+		if p := terminalTranscript(termDir, n); p != "" {
+			return p
+		}
+	}
+	return restorePath(args)
+}
+
+// ptsNumber returns the pseudo-terminal number of the process at procDir, from
+// the tty_nr field of its stat file. It is false when the process has no pts.
+func ptsNumber(procDir string) (int, bool) {
+	raw, err := os.ReadFile(filepath.Join(procDir, "stat"))
+	if err != nil {
+		return 0, false
+	}
+	// comm is in parentheses and may contain spaces or ')'; fields follow the last one.
+	i := bytes.LastIndexByte(raw, ')')
+	if i < 0 {
+		return 0, false
+	}
+	f := strings.Fields(string(raw[i+1:]))
+	if len(f) < 5 { // state, ppid, pgrp, session, tty_nr
+		return 0, false
+	}
+	dev, err := strconv.Atoi(f[4])
+	if err != nil {
+		return 0, false
+	}
+	// Linux new_encode_dev layout.
+	major := (dev >> 8) & 0xfff
+	minor := (dev & 0xff) | ((dev >> 12) & 0xfff00)
+	if major != ptsMajor {
+		return 0, false
+	}
+	return minor, true
+}
+
+// terminalTranscript returns the transcript on line 2 of termDir/pts-<n>, or ""
+// when there is no such file. Line 1 is the cwd.
+func terminalTranscript(termDir string, n int) string {
+	if termDir == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(termDir, "pts-"+strconv.Itoa(n)))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(string(raw), "\n")
+	if len(lines) < 2 {
+		return ""
+	}
+	p := strings.TrimSpace(lines[1])
+	if !filepath.IsAbs(p) {
+		return ""
+	}
+	return p
 }
 
 // skip reports whether a /proc read failed only because the process went away

@@ -2,8 +2,9 @@
 
 ## Live processes (current input)
 - `internal/discover` reads `/proc/<pid>/cmdline` and `/proc/<pid>/cwd`. A process is an omp session when the argv[0] base is `omp` and argv[1] does not start with `__omp_` (internal workers).
-- Transcript: the path after `--restore` (or `--restore=<path>`). A bare `omp` has no transcript; it is shown by PID and cwd only. Never guess its transcript.
-- Readers are keyed by transcript path and rescanned each poll. A reused PID shows its current argv; there is no start-time check.
+- Transcript: the file in `~/.omp/agent/terminal-sessions/pts-<n>` line 2, where `<n>` is the process's pts from `/proc/<pid>/stat` tty_nr (major 136). omp rewrites that file when a session starts inside a running process, so it is the only source that follows a new session. A process with no pts, or no map entry, falls back to the path after `--restore` (or `--restore=<path>`). A bare `omp` with neither has no transcript; it is shown by PID and cwd only.
+- Why: an in-process new session (verified 2026-12-24) keeps the launch argv, so argv named a transcript last written hours earlier and the live agent showed idle. The map entry for pid 497341 was written at the switch (06:56:31) and matched the live file.
+- Readers are keyed by transcript path and rescanned each poll. A reused PID shows its current map entry or argv; there is no start-time check.
 
 ## Transcripts (omp sessions)
 - Layout: `~/.omp/agent/sessions/<cwd-slug>/<timestamp>_<sessionId>.jsonl`. Slug is the cwd with `/` replaced by `-`, e.g. `--app-ai-playground-david--`.
@@ -25,6 +26,6 @@ Process command lines look like `omp --restore <sessionFile>`. One `omp` process
 
 ## Checked and ruled out as a registry
 - `~/.omp/agent/agent.db`: no session registry. Tables: `auth_*`, `cache`, `client_usage`, `clients`, `command_usage`, `hint_usage`, `meta`, `model_perf`, `model_usage`, `notice_claims`, `settings`, `usage_history`, `user_secrets`, `schema_version`. `cache` holds only `session:sticky:*` and `usage_cache:*` keys (credential routing, usage reports).
-- `~/.omp/agent/terminal-sessions/pts-*`: terminal-to-transcript map, many entries days old. Not a liveness signal.
+- `~/.omp/agent/terminal-sessions/pts-*`: terminal-to-transcript map. Entries for dead terminals stay on disk, so an entry is trusted only for a pid whose tty_nr matches it. Liveness still comes from the process scan.
 - `~/.omp/debug/<pid>.ready`: JSON `{pid, startedAt}` only. No session path. Some files are days old.
 - `omp --help`: no peers or registry command.
