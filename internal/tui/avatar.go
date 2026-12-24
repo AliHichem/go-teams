@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -40,14 +41,18 @@ type avatarSlot struct {
 
 // placeAvatars returns the pictures for a pane whose outer box is w x h cells at
 // (x0, y0). A picture that does not fit inside the pane's border is dropped.
-func placeAvatars(slots []avatarSlot, x0, y0, w, h int) []tea.Image {
+// gen is the terminal resize generation. Bubble Tea's renderer drops Kitty
+// images on resize, so each generation gets new keys and the pictures are
+// uploaded again.
+func placeAvatars(slots []avatarSlot, x0, y0, w, h, gen int) []tea.Image {
 	imgs := make([]tea.Image, 0, len(slots))
 	for _, s := range slots {
 		img, ok := avatarPics[s.name]
 		if !ok || s.x < 0 || s.y < 0 || s.x+s.cols > w-2 || s.y+s.rows > h-2 {
 			continue
 		}
-		imgs = append(imgs, tea.Image{Image: img, X: x0 + 1 + s.x, Y: y0 + 1 + s.y, Width: s.cols, Height: s.rows})
+		key := s.name + "#" + strconv.Itoa(gen)
+		imgs = append(imgs, tea.Image{Image: img, Key: key, X: x0 + 1 + s.x, Y: y0 + 1 + s.y, Width: s.cols, Height: s.rows})
 	}
 	return imgs
 }

@@ -11,6 +11,7 @@ package tui
 import (
 	"fmt"
 	"hash/fnv"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -52,8 +53,30 @@ var nameColours = []string{"2", "3", "4", "5", "6", "1", "9", "10", "11", "12", 
 // Run shows the feed until the user quits. The board is the starting view.
 func Run(f *feed.Feed) error {
 	ensureColour()
-	_, err := tea.NewProgram(app{feed: f, boardMode: true}).Run()
+	var opts []tea.ProgramOption
+	if useKitty() {
+		opts = append(opts, tea.WithImageProtocol(tea.ImageProtocolKitty))
+	}
+	_, err := tea.NewProgram(app{feed: f, boardMode: true}, opts...).Run()
 	return err
+}
+
+// useKitty reports whether the Kitty graphics protocol is forced. GO_TEAMS_IMAGES=kitty
+// forces it; use it when the host's name is lost, as in a container where TERM is
+// "xterm" and TERM_PROGRAM is empty. Otherwise Kitty is forced when the host is kitty
+// or Ghostty. Bubble Tea's auto-detection draws half blocks when the Kitty query goes
+// unanswered, as in TUIOS panes. TUIOS panes inherit TERM_PROGRAM from the host
+// terminal. Inside tmux or GNU screen the outer terminal isn't the one we talk to,
+// so detection stays automatic.
+func useKitty() bool {
+	if os.Getenv("GO_TEAMS_IMAGES") == "kitty" {
+		return true
+	}
+	if os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
+		return false
+	}
+	name := strings.ToLower(os.Getenv("TERM") + " " + os.Getenv("TERM_PROGRAM") + " " + os.Getenv("LC_TERMINAL"))
+	return strings.Contains(name, "kitty") || strings.Contains(name, "ghostty")
 }
 
 type app struct {
@@ -66,6 +89,7 @@ type app struct {
 	chatBack  int  // messages scrolled back from the newest
 	width     int
 	height    int
+	gen       int // incremented on every resize; see placeAvatars
 }
 
 type pollMsg struct {
@@ -94,6 +118,7 @@ func (a app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
+		a.gen++
 	case pollMsg:
 		a.agents, a.err = msg.agents, msg.err
 		a.sel = clamp(a.sel, len(a.agents))
@@ -287,7 +312,7 @@ func (a app) kanban(y0, h int) (string, []tea.Image) {
 		for i, d := range dirs {
 			slots = append(slots, avatarSlot{name: d, x: 0, y: 1 + i, cols: miniAvatarCols, rows: miniAvatarRows})
 		}
-		imgs = append(imgs, placeAvatars(slots, x, y0, w, h)...)
+		imgs = append(imgs, placeAvatars(slots, x, y0, w, h, a.gen)...)
 		x += w
 	}
 	return lipgloss.JoinHorizontal(lipgloss.Top, panes...), imgs
@@ -311,8 +336,8 @@ func (a app) body(top, h int) (string, []tea.Image) {
 			pane(a.agentRows(a.width-2, agentsH-2), a.width, agentsH),
 			chat,
 			pane(a.sessionRows(a.width-2, sessH-2), a.width, sessH))
-		imgs := placeAvatars(agentSlots, 0, top, a.width, agentsH)
-		return out, append(imgs, placeAvatars(chatSlots, 0, top+agentsH, a.width, chatH)...)
+		imgs := placeAvatars(agentSlots, 0, top, a.width, agentsH, a.gen)
+		return out, append(imgs, placeAvatars(chatSlots, 0, top+agentsH, a.width, chatH, a.gen)...)
 	}
 	rightW := min(sessionW, a.width/3)
 	midW := a.width - agentW - rightW
@@ -321,8 +346,8 @@ func (a app) body(top, h int) (string, []tea.Image) {
 		pane(a.agentRows(agentW-2, agentsH-2), agentW, agentsH),
 		chat,
 		pane(a.sessionRows(rightW-2, h-2), rightW, h))
-	imgs := placeAvatars(agentSlots, 0, top, agentW, agentsH)
-	return out, append(imgs, placeAvatars(chatSlots, agentW, top, midW, h)...)
+	imgs := placeAvatars(agentSlots, 0, top, agentW, agentsH, a.gen)
+	return out, append(imgs, placeAvatars(chatSlots, agentW, top, midW, h, a.gen)...)
 }
 
 // agentsPane is the width and height of the agents pane in a board body h lines
