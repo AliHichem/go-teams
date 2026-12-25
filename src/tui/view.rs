@@ -38,13 +38,16 @@ const NAME_COLOURS: [u8; 12] = [2, 3, 4, 5, 6, 1, 9, 10, 11, 12, 13, 14];
 /// with the state badge at its right, cwd, newest message) between blank
 /// padding rows.
 const CARD_H: i32 = 5;
-/// Agents pane padding inside its border, columns on each side.
+/// Padding inside every bordered pane's border, columns on each side.
 const PANE_PAD_X: u16 = 2;
-/// Agents pane padding inside its border, rows at the top and bottom.
+/// Padding inside every bordered pane's border, rows at the top and bottom.
 const PANE_PAD_Y: u16 = 1;
-/// Rows the agents pane takes besides its cards: the two borders and the
+/// Rows a bordered pane takes besides its content: the two borders and the
 /// padding rows above and below.
 const PANE_CHROME_H: i32 = 2 + 2 * PANE_PAD_Y as i32;
+/// Columns a bordered pane takes besides its content: the two borders and
+/// the padding columns on each side.
+const PANE_CHROME_W: i32 = 2 + 2 * PANE_PAD_X as i32;
 
 /// Renders the app's current view into `frame` and returns the avatar
 /// placements of the frame.
@@ -166,7 +169,7 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
             width,
             sess_h,
             pane_border(app, Focus::Session),
-            session_rows(app, width - 2, sess_h - 2),
+            session_rows(app, width - PANE_CHROME_W, sess_h - PANE_CHROME_H),
         );
         vscroll(
             app,
@@ -176,7 +179,7 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
             sess_h - 2,
             Focus::Session,
             9,
-            (sess_h - 2).max(0) as usize,
+            (sess_h - PANE_CHROME_H).max(0) as usize,
             app.sess_back,
         );
         return imgs;
@@ -193,7 +196,7 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
         right_w,
         h,
         pane_border(app, Focus::Session),
-        session_rows(app, right_w - 2, h - 2),
+        session_rows(app, right_w - PANE_CHROME_W, h - PANE_CHROME_H),
     );
     vscroll(
         app,
@@ -203,7 +206,7 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
         h - 2,
         Focus::Session,
         9,
-        (h - 2).max(0) as usize,
+        (h - PANE_CHROME_H).max(0) as usize,
         app.sess_back,
     );
     imgs
@@ -544,9 +547,10 @@ const TL_GUTTER: i32 = 14;
 const TL_MAX_LANES: i32 = 12;
 
 /// Height of the timeline pane: two rows per lane (pill plus model name
-/// underneath) plus axis and legend, up to three fifths of the screen.
+/// underneath), the axis and legend, and the padding rows above and below,
+/// up to three fifths of the screen.
 fn timeline_height(app: &App, frame_h: i32) -> i32 {
-    let want = (app.agents.len() as i32).min(TL_MAX_LANES) * 2 + 4;
+    let want = (app.agents.len() as i32).min(TL_MAX_LANES) * 2 + 2 + 2 * PANE_PAD_Y as i32;
     want.min((frame_h * 3 / 5).max(3))
 }
 
@@ -670,7 +674,7 @@ fn stats_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         .border_type(BorderType::Rounded)
         .border_style(app.styles.border())
         .title(" STATS ");
-    let inner = block.inner(area);
+    let inner = block.inner(area).inner(Margin::new(PANE_PAD_X, PANE_PAD_Y));
     frame.render_widget(block, area);
     if inner.is_empty() {
         return;
@@ -713,7 +717,7 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
     if area.is_empty() {
         return;
     }
-    let inner = area;
+    let inner = area.inner(Margin::new(PANE_PAD_X, PANE_PAD_Y));
     let plot_w = (inner.width as i32 - TL_GUTTER).max(0);
     let range = tl_range(app);
     let mut rows: Vec<Line<'static>> = Vec::new();
@@ -968,15 +972,19 @@ fn badge_style(app: &App, s: State) -> Style {
 /// the chat has focus. Returns the avatar slots relative to the pane's border.
 fn chat_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Slot> {
     let border = pane_border(app, Focus::Chat);
-    let (bubbles, mut slots, first_shown, shown, total) = chat_rows(app, w - 2, h - 4);
+    let (bubbles, mut slots, first_shown, shown, total) =
+        chat_rows(app, w - PANE_CHROME_W, h - PANE_CHROME_H - 2);
     let mut rows = Vec::with_capacity(bubbles.len() + 2);
     rows.push(chat_header(app));
     rows.extend(bubbles);
+    // Slots are relative to the inner area; shift them past the padding and
+    // the header line.
     for s in &mut slots {
-        s.y += 1; // the header line
+        s.x += PANE_PAD_X as i32;
+        s.y += PANE_PAD_Y as i32 + 1;
     }
     rows.push(Line::from(Span::styled(
-        clip("Send message to active group...", w - 2),
+        clip("Send message to active group...", w - PANE_CHROME_W),
         app.styles.dim(),
     )));
     draw_pane(frame, x, y, w, h, border, rows);
@@ -1255,7 +1263,8 @@ fn draw_line(frame: &mut Frame, area: Rect, line: Line<'static>) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
-/// Draws rows inside a rounded border of total size w x h at (x, y).
+/// Draws rows inside a rounded border of total size w x h at (x, y), inset by
+/// the pane padding.
 fn draw_pane(
     frame: &mut Frame,
     x: i32,
@@ -1273,7 +1282,7 @@ fn draw_pane(
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(border);
-    let inner = block.inner(area);
+    let inner = block.inner(area).inner(Margin::new(PANE_PAD_X, PANE_PAD_Y));
     frame.render_widget(block, area);
     if !inner.is_empty() {
         frame.render_widget(Paragraph::new(rows), inner);
