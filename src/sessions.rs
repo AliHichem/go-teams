@@ -2,12 +2,13 @@
 //! `custom_message` records are kept; other record types are skipped.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::rc::Rc;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, NaiveDateTime};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -245,6 +246,105 @@ mod tests {
         assert_eq!(s.model_msgs["claude-haiku-5-5"], 2);
         assert_eq!(s.id, "s1");
     }
+
+    #[test]
+    fn earlier_lists_worktree_transcripts_newest_first() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("--app-x--");
+        std::fs::create_dir(&dir).unwrap();
+        for name in [
+            "2026-11-23T00-20-01-855Z_aaaaaaaa-1111.jsonl",
+            "2026-12-24T06-56-31-000Z_bbbbbbbb-2222.jsonl",
+            "2026-12-25T03-30-06-120Z_cccccccc-3333.jsonl",
+            "2026-12-25T03-40-00-000Z_dddddddd-4444.jsonl.lock.os",
+        ] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let current = dir.join("2026-12-24T06-56-31-000Z_bbbbbbbb-2222.jsonl");
+        let got = earlier(root.path(), "/app/x", &current.to_string_lossy());
+        let ids: Vec<&str> = got.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["cccccccc", "aaaaaaaa"]);
+        assert_eq!(
+            got[1].started.unwrap().to_rfc3339(),
+            "2026-11-23T00:20:01+00:00"
+        );
+        assert!(earlier(root.path(), "/app/missing", "").is_empty());
+    }
+}
+
+/// A transcript of an earlier session in the same worktree. Listed from the
+/// file name alone; the file is not opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earlier {
+    pub path: String,
+    /// Session start from the file name; None when the name has no timestamp.
+    pub started: Option<DateTime<FixedOffset>>,
+    /// First eight characters of the session ID from the file name.
+    pub id: String,
+}
+
+/// Transcripts under `root` (normally `~/.omp/agent/sessions`) for the worktree
+/// at `cwd`, newest first. `current` is left out: it is the session already
+/// shown. Files that are not `.jsonl` are skipped.
+pub fn earlier(root: &Path, cwd: &str, current: &str) -> Vec<Earlier> {
+    let dir = root.join(slug(cwd));
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".jsonl"))
+        .collect();
+    // File names start with a UTC timestamp, so name order is time order.
+    names.sort_unstable_by(|a, b| b.cmp(a));
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let path = dir.join(&name);
+            if path.to_string_lossy() == current {
+                return None;
+            }
+            let stem = name.trim_end_matches(".jsonl");
+            let (ts, id) = stem.split_once('_').unwrap_or((stem, ""));
+            Some(Earlier {
+                path: path.to_string_lossy().into_owned(),
+                started: parse_started(ts),
+                id: id.chars().take(8).collect(),
+            })
+        })
+        .collect()
+}
+
+/// Directory name omp gives a worktree's transcripts: the cwd with each `/`
+/// replaced by `-`, wrapped in `--` (`/app/x` is `--app-x--`).
+fn slug(cwd: &str) -> PathBuf {
+    PathBuf::from(format!("--{}--", cwd.trim_matches('/').replace('/', "-")))
+}
+
+/// Parses a file-name timestamp such as `2026-11-23T00-20-01-855Z`, whose
+/// time colons are dashes. None when it does not parse.
+fn parse_started(ts: &str) -> Option<DateTime<FixedOffset>> {
+    let iso = format!("{}:{}:{}", ts.get(..13)?, ts.get(14..16)?, ts.get(17..19)?);
+    NaiveDateTime::parse_from_str(&iso, "%Y-%m-%dT%H:%M:%S")
+        .ok()
+        .map(|t| t.and_utc().fixed_offset())
+}
+
+/// What the earlier-sessions list shows for a transcript: its title, else the
+/// first user message. Empty when the file cannot be read or has neither.
+pub fn label(path: &Path) -> String {
+    let Ok(s) = load(path) else {
+        return String::new();
+    };
+    if !s.title.is_empty() {
+        return s.title;
+    }
+    s.records
+        .iter()
+        .find(|r| r.role == "user")
+        .map(|r| r.text.clone())
+        .unwrap_or_default()
 }
 
 /// Reads a transcript file in full.

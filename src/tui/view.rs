@@ -2,8 +2,9 @@
 //! selectable card, the selected one marked by a thick green bar on its
 //! left), the selected session's conversation as chat, and the selected
 //! session's details, plus a full-width TIMELINE pane underneath with one
-//! lane per agent. Tab cycles keyboard focus between the four panes; the
-//! focused pane's border is highlighted.
+//! lane per agent. Under the conversation title, a dimmed list of the
+//! worktree's earlier sessions. Tab cycles keyboard focus between the panes
+//! (the history list is one of them); the focused pane's border is highlighted.
 
 use std::time::{Duration, SystemTime};
 
@@ -23,8 +24,8 @@ use super::text::{
     clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap,
 };
 use super::{
-    App, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_SESSION, HINTS_TIMELINE, SESSION_W,
-    STACK_BELOW,
+    App, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_HISTORY, HINTS_SESSION, HINTS_TIMELINE,
+    HIST_VISIBLE, SESSION_W, STACK_BELOW,
 };
 use crate::model::Agent;
 use crate::sessions::Record;
@@ -128,6 +129,7 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     }
     let hints = match app.focus {
         Focus::Chat => HINTS_CHAT,
+        Focus::History => HINTS_HISTORY,
         Focus::Session => HINTS_SESSION,
         Focus::Timeline => HINTS_TIMELINE,
         Focus::Agents => HINTS_BOARD,
@@ -971,17 +973,24 @@ fn badge_style(app: &App, s: State) -> Style {
 /// the bubbles, and a disabled input line. The border is highlighted while
 /// the chat has focus. Returns the avatar slots relative to the pane's border.
 fn chat_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Slot> {
-    let border = pane_border(app, Focus::Chat);
+    let border = if app.focus == Focus::History {
+        pane_border(app, Focus::History)
+    } else {
+        pane_border(app, Focus::Chat)
+    };
+    let history = history_rows(app, w - PANE_CHROME_W);
+    let hist_n = history.len() as i32;
     let (bubbles, mut slots, first_shown, shown, total) =
-        chat_rows(app, w - PANE_CHROME_W, h - PANE_CHROME_H - 2);
-    let mut rows = Vec::with_capacity(bubbles.len() + 2);
+        chat_rows(app, w - PANE_CHROME_W, h - PANE_CHROME_H - 2 - hist_n);
+    let mut rows = Vec::with_capacity(bubbles.len() + history.len() + 2);
     rows.push(chat_header(app));
+    rows.extend(history);
     rows.extend(bubbles);
-    // Slots are relative to the inner area; shift them past the padding and
-    // the header line.
+    // Slots are relative to the inner area; shift them past the padding, the
+    // header line and the earlier-sessions rows.
     for s in &mut slots {
         s.x += PANE_PAD_X as i32;
-        s.y += PANE_PAD_Y as i32 + 1;
+        s.y += PANE_PAD_Y as i32 + 1 + hist_n;
     }
     rows.push(Line::from(Span::styled(
         clip("Send message to active group...", w - PANE_CHROME_W),
@@ -1000,6 +1009,27 @@ fn chat_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Ve
         first_shown,
     );
     slots
+}
+
+/// Rows of the earlier sessions in the selected worktree, from the scroll
+/// position: at most HIST_VISIBLE, each labelled by its title or first
+/// message. The selected one is marked and bold; the rest are dimmed.
+fn history_rows(app: &App, w: i32) -> Vec<Line<'static>> {
+    app.earlier
+        .iter()
+        .skip(app.hist_back)
+        .take(HIST_VISIBLE)
+        .map(|e| {
+            let selected = app.hist_sel.as_deref() == Some(e.path.as_str());
+            let text = match app.labels.get(&e.path) {
+                Some(l) if !l.is_empty() => one_line(l, 0),
+                _ => e.id.clone(),
+            };
+            let row = format!("{} {}", if selected { "▸" } else { " " }, text);
+            let style = if selected { app.styles.bold() } else { app.styles.dim() };
+            Line::from(Span::styled(clip(&row, w), style))
+        })
+        .collect()
 }
 
 /// The conversation title, "CONVERSATION: <name> <-> team", and how far back
@@ -1036,7 +1066,7 @@ fn chat_rows(
         return (vec![Line::raw("no sessions yet")], Vec::new(), 0, 0, 0);
     }
     let ag = &app.agents[app.sel];
-    let recs = &ag.session.records;
+    let recs = &app.conversation().records;
     if recs.is_empty() {
         return (vec![Line::raw("no messages")], Vec::new(), 0, 0, 0);
     }

@@ -6,7 +6,7 @@ Single-process Rust terminal UI. Ratatui/crossterm runs the event loop in `src/t
 
 - **`main.rs`** flags (`-print`, `-tail N`), snapshot printer, entry to `tui::run`.
 - **`discover.rs`** process scan of `/proc`: omp sessions with cwd and their transcript path, from omp's terminal map (`~/.omp/agent/terminal-sessions`), else the `--restore` argv path.
-- **`sessions.rs`** transcript JSONL reader: `Reader::read_new`, `restarted`, `load`. Keeps `message` and `custom_message` records only.
+- **`sessions.rs`** transcript JSONL reader: `Reader::read_new`, `restarted`, `load`. Keeps `message` and `custom_message` records only. `earlier` lists the worktree's other transcripts from `sessions/<slug>/` file names (no file reads).
 - **`tail.rs`** follows appended lines once each; reports truncation via `restarted`.
 - **`feed.rs`** each `poll` rescans processes and reads new transcript lines; `live()` returns the sessions. It owns the transcript records in an `Rc<Vec<Record>>`: it clears the previous poll's sessions before reading, so appends happen in place.
 - **`checkout.rs`** git checkout of a cwd: the worktree root and its master checkout, read from `.git` (directory for the master, file for a linked worktree). Read-only.
