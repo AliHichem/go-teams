@@ -186,22 +186,12 @@ fn session_band_h(h: i32) -> i32 {
     (1 + HIST_VISIBLE as i32).min((h - PANE_CHROME_H) / 4)
 }
 
-/// Draws one glyph at (col, row) if it lies on the screen.
-fn put(frame: &mut Frame, col: i32, row: i32, glyph: &str, style: Style) {
-    let area = frame.area();
-    if col < 0 || row < 0 || col >= area.right() as i32 || row >= area.bottom() as i32 {
-        return;
-    }
-    frame
-        .buffer_mut()
-        .set_string(col as u16, row as u16, glyph, style);
-}
-
 /// The session pane at (x, y), w x h: one rounded box holding the earlier
 /// sessions (left of the top band), the selected session's details (right of
-/// it), and the conversation below a rule. The box is highlighted while any
-/// of its three parts has focus. Its content is inset by the same padding as
-/// every other bordered pane. Returns the conversation's pictures.
+/// it), and the conversation below them. The parts are separated by padding
+/// only, with no inner rules. The box is highlighted while any of its three
+/// parts has focus. Its content is inset by the same padding as every other
+/// bordered pane. Returns the conversation's pictures.
 fn session_pane(
     app: &App,
     frame: &mut Frame,
@@ -216,10 +206,10 @@ fn session_pane(
     let (pad_x, pad_y) = (PANE_PAD_X as i32, PANE_PAD_Y as i32);
     let band = session_band_h(h);
     let sel_w = SESSION_W.min((w - 2) / 3);
-    let div = x + 1 + sel_w; // column of the vertical rule in the top band
+    let div = x + 1 + sel_w; // column where the details start, past the earlier sessions
     let top = y + 1 + pad_y; // first row of the top band
-    let rule = top + band + pad_y; // row of the horizontal rule
-    let chat_top = rule + 1 + pad_y; // row of the conversation's header
+    let gap = top + band + pad_y; // blank row between the top band and the conversation
+    let chat_top = gap + 1 + pad_y; // row of the conversation's header
     let chat_h = (y + h - 1 - pad_y) - chat_top; // up to the bottom padding
 
     let focused = matches!(app.focus, Focus::History | Focus::Session | Focus::Chat);
@@ -236,17 +226,6 @@ fn session_pane(
             .border_style(border),
         area,
     );
-    for col in x + 1..x + w - 1 {
-        put(frame, col, rule, "─", border);
-    }
-    for row in y + 1..rule {
-        put(frame, div, row, "│", border);
-    }
-    put(frame, x, rule, "├", border);
-    put(frame, x + w - 1, rule, "┤", border);
-    put(frame, div, y, "┬", border);
-    put(frame, div, rule, "┴", border);
-
     let sel_tw = (sel_w - 2 * pad_x).max(0);
     frame.render_widget(
         Paragraph::new(history_rows(app, sel_tw, band)),
