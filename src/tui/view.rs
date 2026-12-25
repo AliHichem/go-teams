@@ -1,5 +1,5 @@
 //! Rendering. The board view: a top bar, the agents pane (each agent a
-//! selectable card, the selected one outlined by a rounded box), the
+//! selectable card, the selected one's title in green), the
 //! selected session's conversation as chat, and the selected
 //! session's details, plus a full-width TIMELINE pane underneath with one
 //! lane per agent that has records. Under the conversation title, a dimmed list of the
@@ -33,10 +33,9 @@ use crate::status::State;
 /// across runs.
 const NAME_COLOURS: [u8; 12] = [2, 3, 4, 5, 6, 1, 9, 10, 11, 12, 13, 14];
 
-/// Height of one agent card in the agents pane: three content rows (name
-/// with the state badge at its right, cwd, newest message) between blank
-/// padding rows.
-const CARD_H: i32 = 5;
+/// Height of one agent card in the agents pane: two content rows (name
+/// with the state badge at its right, cwd). Cards stack with no gap between them.
+const CARD_H: i32 = 2;
 /// Padding inside every bordered pane's border, columns on each side.
 const PANE_PAD_X: u16 = 2;
 /// Padding inside every bordered pane's border, rows at the top and bottom.
@@ -279,9 +278,8 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
 }
 
 /// One card per session inside the agents pane's inner area: avatar and
-/// name (state badge at the right of the name line), cwd, and the newest
-/// message. No card is bordered except the selected one, which is outlined
-/// in a rounded box. Agents sharing a
+/// name (state badge at the right of the name line), and cwd. No card is
+/// bordered; the selected card's title is green. Agents sharing a
 /// worktree parent directory (at least two, parent at least two levels
 /// deep) are grouped under a header naming that parent, their cards
 /// indented with tree-branch connectors. An agent in a running master
@@ -482,60 +480,32 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     area.width as i32 - indent,
                     CARD_H,
                 );
-                let inner = rect(
-                    card.x as i32 + 1,
-                    card.y as i32 + 1,
-                    (card.width as i32 - 2).max(0),
-                    CARD_H - 2,
-                );
-                if selected && card.width >= 2 {
-                    // The selection mark: a rounded box around the whole card,
-                    // drawn before the content. The content sits inside the box,
-                    // so it never overwrites the outline.
-                    let style = app.styles.selected_card();
-                    let (x0, x1) = (card.x, card.x + card.width - 1);
-                    let (y0, y1) = (card.y, card.y + CARD_H as u16 - 1);
-                    let mut put = |x: u16, y: u16, glyph: &str| {
-                        if let Some(cell) = frame.buffer_mut().cell_mut((x, y)) {
-                            cell.set_symbol(glyph);
-                            cell.set_style(style);
-                        }
-                    };
-                    put(x0, y0, "╭");
-                    put(x1, y0, "╮");
-                    put(x0, y1, "╰");
-                    put(x1, y1, "╯");
-                    for x in x0 + 1..x1 {
-                        put(x, y0, "─");
-                        put(x, y1, "─");
-                    }
-                    for y in y0 + 1..y1 {
-                        put(x0, y, "│");
-                        put(x1, y, "│");
-                    }
-                }
-                if inner.width > 0 {
-                    let w = inner.width as i32;
+                if card.width > 0 {
+                    let w = card.width as i32;
                     let pad = " ".repeat(AVATAR_COLS as usize + 1);
                     let badge_text = badge(ag.state);
                     let bw = display_width(&badge_text) as i32;
                     let avail = (w - pad.len() as i32 - bw).max(0);
                     let name_text = clip(&ag.name, avail);
                     let gap = (avail - display_width(&name_text) as i32).max(0);
+                    let title_style = if selected {
+                        app.styles.selected_title()
+                    } else {
+                        app.styles.bold()
+                    };
                     let name_line = Line::from(vec![
                         Span::styled(
                             format!("{pad}{name_text}{}", " ".repeat(gap as usize)),
-                            app.styles.bold(),
+                            title_style,
                         ),
                         Span::styled(badge_text, badge_style(app, ag.state)),
                     ]);
-                    let last = clip(&format!("{pad}↳ {}", last_text(ag)), w);
                     let dir_line = Line::from(Span::styled(
                         clip(&format!("{pad}{}", ag.cwd), w),
                         app.styles.dim(),
                     ));
-                    let rows = vec![name_line, dir_line, Line::from(last)];
-                    frame.render_widget(Paragraph::new(rows), inner);
+                    let rows = vec![name_line, dir_line];
+                    frame.render_widget(Paragraph::new(rows), card);
                     let slot = Slot {
                         name: ag.dir().to_string(),
                         x: 0,
@@ -543,7 +513,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                         cols: AVATAR_COLS,
                         rows: AVATAR_ROWS,
                     };
-                    imgs.extend(avatar::place(
+                    imgs.extend(avatar::place_in(
                         &[slot],
                         card.x as i32,
                         card.y as i32,
@@ -553,24 +523,19 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     ));
                 }
                 if *grouped || *tree_root {
-                    // Heavy tree rule at the root avatar's centre column. Drawn
-                    // after the card text, whose padding covers that column on
-                    // the root's rows. The root's rule starts on its avatar's
-                    // top row and runs down through its group. A child's ┣━
-                    // (┗━ for the group's last card) sits on its name row; the
-                    // last child's rule ends there.
-                    let first = if *tree_root {
-                        inner.y as i32
-                    } else {
-                        card.y as i32
-                    };
+                    // Heavy tree rule at the root avatar's centre column, drawn
+                    // after the card text. The root's rule starts on its avatar's
+                    // top row, under the picture, and runs down through its group.
+                    // A child's ┣━ (┗━ for the group's last card) sits on its name
+                    // row, the card's top row; the last child's rule ends there.
+                    let first = card.y as i32;
                     let last = if *last_in_group {
-                        inner.y as i32
+                        card.y as i32
                     } else {
                         card.y as i32 + CARD_H - 1
                     };
                     for row in first..=last {
-                        let name_row = *grouped && row == inner.y as i32;
+                        let name_row = *grouped && row == card.y as i32;
                         let sym = if name_row {
                             if *last_in_group {
                                 "┗"
@@ -1029,14 +994,6 @@ fn cells_to_line(label: String, label_style: Style, cells: Vec<(char, Style)>) -
         spans.push(Span::styled(cur, s));
     }
     Line::from(spans)
-}
-
-/// The start of the session's newest message, or "no messages".
-fn last_text(ag: &Agent) -> String {
-    match ag.session.records.last() {
-        None => "no messages".to_string(),
-        Some(r) => one_line(&preview(&r.text), 0),
-    }
 }
 
 /// The session's state with an icon, "[● WORKING]" style: filled circle

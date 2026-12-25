@@ -583,18 +583,31 @@ pub fn place(
     h: i32,
     pics: &[Avatar],
 ) -> Vec<Placement> {
+    place_in(slots, x0 + 1, y0 + 1, w - 2, h - 2, pics)
+}
+
+/// Like [place], for slots in a content rect at (x0, y0), w x h, with no
+/// border around it.
+pub fn place_in(
+    slots: &[Slot],
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    pics: &[Avatar],
+) -> Vec<Placement> {
     let mut out = Vec::with_capacity(slots.len());
     for s in slots {
         if !pics.iter().any(|p| p.name == s.name) {
             continue;
         }
-        if s.x < 0 || s.y < 0 || s.x + s.cols > w - 2 || s.y + s.rows > h - 2 {
+        if s.x < 0 || s.y < 0 || s.x + s.cols > w || s.y + s.rows > h {
             continue;
         }
         out.push(Placement {
             name: s.name.clone(),
-            col: (x0 + 1 + s.x).max(0) as u16,
-            row: (y0 + 1 + s.y).max(0) as u16,
+            col: (x0 + s.x).max(0) as u16,
+            row: (y0 + s.y).max(0) as u16,
             cols: s.cols.max(0) as u16,
             rows: s.rows.max(0) as u16,
         });
