@@ -1,10 +1,10 @@
 //! Rendering. The board view: a top bar, the agents pane (each agent a
-//! selectable card, the selected one outlined by a rounded box), the
-//! selected session's conversation as chat, and the selected
-//! session's details, plus a full-width TIMELINE pane underneath with one
-//! lane per agent that has records. Under the conversation title, a dimmed list of the
-//! worktree's earlier sessions. Tab cycles keyboard focus between the panes
-//! (the history list is one of them); the focused pane's border is highlighted.
+//! selectable card, the selected one outlined by a rounded box), a session
+//! strip above the selected session's conversation (the worktree's earlier
+//! sessions on the left, the session's details on the right), plus a
+//! full-width TIMELINE pane underneath with one lane per agent that has
+//! records. Tab cycles keyboard focus between the panes (the earlier-sessions
+//! list is one of them); the focused pane's border is highlighted.
 
 use std::time::{Duration, SystemTime};
 
@@ -47,6 +47,8 @@ const PANE_CHROME_H: i32 = 2 + 2 * PANE_PAD_Y as i32;
 /// Columns a bordered pane takes besides its content: the two borders and
 /// the padding columns on each side.
 const PANE_CHROME_W: i32 = 2 + 2 * PANE_PAD_X as i32;
+/// Detail rows the session pane lists (see `session_rows`).
+const SESSION_ROWS: i32 = 9;
 
 /// Renders the app's current view into `frame` and returns the avatar
 /// placements of the frame.
@@ -156,82 +158,99 @@ fn top_bar(app: &App) -> Line<'static> {
     ])
 }
 
-/// Draws the agents, conversation and session panes in h lines, starting at
-/// line `top`: side by side, or stacked when the terminal is narrow. Also
-/// returns the agent and conversation pictures.
+/// Draws the agents pane, the session strip and the conversation in h lines,
+/// starting at line `top`: the agents pane beside the strip over the chat, or
+/// stacked (agents, strip, chat) when the terminal is narrow. Also returns the
+/// agent and conversation pictures.
 fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
     let width = frame.area().width as i32;
     let (agent_w, agents_h) = agents_pane(app, width, h);
+    let sess_h = session_strip_h(h);
     let mut imgs = Vec::new();
     if width < STACK_BELOW {
-        // The conversation keeps at least 10 lines; agents and session yield first.
-        let sess_h = 9.min(h / 4);
+        // The chat keeps what is left; agents and session yield first.
         let chat_h = h - agents_h - sess_h;
         imgs.extend(agent_pane(app, frame, 0, top, width, agents_h));
-        let chat_slots = chat_pane(app, frame, 0, top + agents_h, width, chat_h);
-        imgs.extend(avatar::place(
-            &chat_slots,
-            0,
-            top + agents_h,
-            width,
-            chat_h,
-            &app.pics,
-        ));
-        draw_pane(
-            frame,
-            0,
-            top + agents_h + chat_h,
-            width,
-            sess_h,
-            pane_border(app, Focus::Session),
-            session_rows(app, width - PANE_CHROME_W, sess_h - PANE_CHROME_H),
-        );
-        vscroll(
+        session_strip(app, frame, 0, top + agents_h, width, sess_h);
+        imgs.extend(chat_with_pictures(
             app,
             frame,
-            width - 1,
-            top + agents_h + chat_h + 1,
-            sess_h - 2,
-            Focus::Session,
-            9,
-            (sess_h - PANE_CHROME_H).max(0) as usize,
-            app.sess_back,
-        );
+            0,
+            top + agents_h + sess_h,
+            width,
+            chat_h,
+        ));
         return imgs;
     }
-    let right_w = SESSION_W.min(width / 3);
-    let mid_w = width - agent_w - right_w;
+    let mid_w = width - agent_w;
     imgs.extend(agent_pane(app, frame, 0, top, agent_w, agents_h));
-    let chat_slots = chat_pane(app, frame, agent_w, top, mid_w, h);
-    imgs.extend(avatar::place(
-        &chat_slots,
+    session_strip(app, frame, agent_w, top, mid_w, sess_h);
+    imgs.extend(chat_with_pictures(
+        app,
+        frame,
         agent_w,
-        top,
+        top + sess_h,
         mid_w,
-        h,
-        &app.pics,
+        h - sess_h,
     ));
+    imgs
+}
+
+/// The height of the session strip in a body h lines tall: the selector's
+/// title and HIST_VISIBLE rows with the chrome, at most a quarter of the body
+/// so the conversation keeps its room.
+fn session_strip_h(h: i32) -> i32 {
+    (PANE_CHROME_H + 1 + HIST_VISIBLE as i32).min(h / 4)
+}
+
+/// Draws the earlier-sessions selector at the strip's left and the selected
+/// session's details at its right, both in the w x h box at (x, y).
+fn session_strip(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
+    let sel_w = SESSION_W.min(w / 3);
+    let det_x = x + sel_w;
+    let det_w = w - sel_w;
     draw_pane(
         frame,
-        agent_w + mid_w,
-        top,
-        right_w,
+        x,
+        y,
+        sel_w,
+        h,
+        pane_border(app, Focus::History),
+        history_rows(app, sel_w - PANE_CHROME_W, h - PANE_CHROME_H),
+    );
+    draw_pane(
+        frame,
+        det_x,
+        y,
+        det_w,
         h,
         pane_border(app, Focus::Session),
-        session_rows(app, right_w - PANE_CHROME_W, h - PANE_CHROME_H),
+        session_rows(app, det_w - PANE_CHROME_W, h - PANE_CHROME_H),
     );
     vscroll(
         app,
         frame,
-        agent_w + mid_w + right_w - 1,
-        top + 1,
+        det_x + det_w - 1,
+        y + 1,
         h - 2,
         Focus::Session,
-        9,
+        SESSION_ROWS as usize,
         (h - PANE_CHROME_H).max(0) as usize,
         app.sess_back,
     );
-    imgs
+}
+
+/// The conversation pane at (x, y), w x h, with the avatars of its senders.
+fn chat_with_pictures(
+    app: &App,
+    frame: &mut Frame,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> Vec<Placement> {
+    let slots = chat_pane(app, frame, x, y, w, h);
+    avatar::place(&slots, x, y, w, h, &app.pics)
 }
 
 /// The width and height of the agents pane in a board body h lines tall.
@@ -1064,30 +1083,22 @@ fn badge_style(app: &App, s: State) -> Style {
 /// the bubbles, and a disabled input line. The border is highlighted while
 /// the chat has focus. Returns the avatar slots relative to the pane's border.
 fn chat_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Slot> {
-    let border = if app.focus == Focus::History {
-        pane_border(app, Focus::History)
-    } else {
-        pane_border(app, Focus::Chat)
-    };
-    let history = history_rows(app, w - PANE_CHROME_W);
-    let hist_n = history.len() as i32;
     let (bubbles, mut slots, first_shown, shown, total) =
-        chat_rows(app, w - PANE_CHROME_W, h - PANE_CHROME_H - 2 - hist_n);
-    let mut rows = Vec::with_capacity(bubbles.len() + history.len() + 2);
+        chat_rows(app, w - PANE_CHROME_W, h - PANE_CHROME_H - 2);
+    let mut rows = Vec::with_capacity(bubbles.len() + 2);
     rows.push(chat_header(app));
-    rows.extend(history);
     rows.extend(bubbles);
-    // Slots are relative to the inner area; shift them past the padding, the
-    // header line and the earlier-sessions rows.
+    // Slots are relative to the inner area; shift them past the padding and
+    // the header line.
     for s in &mut slots {
         s.x += PANE_PAD_X as i32;
-        s.y += PANE_PAD_Y as i32 + 1 + hist_n;
+        s.y += PANE_PAD_Y as i32 + 1;
     }
     rows.push(Line::from(Span::styled(
         clip("Send message to active group...", w - PANE_CHROME_W),
         app.styles.dim(),
     )));
-    draw_pane(frame, x, y, w, h, border, rows);
+    draw_pane(frame, x, y, w, h, pane_border(app, Focus::Chat), rows);
     vscroll(
         app,
         frame,
@@ -1102,25 +1113,35 @@ fn chat_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Ve
     slots
 }
 
-/// Rows of the earlier sessions in the selected worktree, from the scroll
-/// position: at most HIST_VISIBLE, each labelled by its title or first
-/// message. The selected one is marked and bold; the rest are dimmed.
-fn history_rows(app: &App, w: i32) -> Vec<Line<'static>> {
-    app.earlier
-        .iter()
-        .skip(app.hist_back)
-        .take(HIST_VISIBLE)
-        .map(|e| {
-            let selected = app.hist_sel.as_deref() == Some(e.path.as_str());
-            let text = match app.labels.get(&e.path) {
-                Some(l) if !l.is_empty() => one_line(l, 0),
-                _ => e.id.clone(),
-            };
-            let row = format!("{} {}", if selected { "▸" } else { " " }, text);
-            let style = if selected { app.styles.bold() } else { app.styles.dim() };
-            Line::from(Span::styled(clip(&row, w), style))
-        })
-        .collect()
+/// The earlier-sessions selector: a title, then the earlier sessions in the
+/// selected worktree from the scroll position, at most HIST_VISIBLE, each
+/// labelled by its title or first message. The selected one is marked and
+/// bold; the rest are dimmed.
+fn history_rows(app: &App, w: i32, room: i32) -> Vec<Line<'static>> {
+    let mut rows = vec![Line::from(Span::styled(
+        clip("EARLIER SESSIONS", w),
+        app.styles.bold(),
+    ))];
+    if app.earlier.is_empty() {
+        rows.push(Line::from(Span::styled(clip("none", w), app.styles.dim())));
+    }
+    rows.extend(
+        app.earlier
+            .iter()
+            .skip(app.hist_back)
+            .take(HIST_VISIBLE)
+            .map(|e| {
+                let selected = app.hist_sel.as_deref() == Some(e.path.as_str());
+                let text = match app.labels.get(&e.path) {
+                    Some(l) if !l.is_empty() => one_line(l, 0),
+                    _ => e.id.clone(),
+                };
+                let row = format!("{} {}", if selected { "▸" } else { " " }, text);
+                let style = if selected { app.styles.bold() } else { app.styles.dim() };
+                Line::from(Span::styled(clip(&row, w), style))
+            }),
+    );
+    fit(rows, room)
 }
 
 /// The conversation title, "CONVERSATION: <name> <-> team", and how far back
