@@ -17,3 +17,12 @@ run *args: build
 # Test the crate
 check:
     cargo test
+
+# Rebase the current worktree branch onto master
+rebase branch="master":
+    git rebase {{ branch }}
+
+# Merge committed worktree branches into master and rebase idle worktrees (dry run unless --apply)
+# Usage: just integrate [--apply|--resume|--abort]
+integrate *args:
+    @scripts/git/integrate-worktrees.sh {{ args }}
