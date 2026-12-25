@@ -450,7 +450,7 @@ mod tests {
 
     /// The index of the first agent-card line containing `sub`. Card lines start
     /// with the agents pane border, two padding columns, then the selection bar
-    /// (`╭` selected), a group branch (`├`/`└`), or a blank margin — unlike the
+    /// (`╭` selected), a tree rule (`┃`/`┣`/`┗`), or a blank margin — unlike the
     /// chat and session panes whose text starts right after their border.
     fn card_line_of(lines: &[String], sub: &str) -> Option<usize> {
         lines.iter().position(|l| {
@@ -458,7 +458,7 @@ mod tests {
             it.next() == Some('│')
                 && it.next() == Some(' ')
                 && it.next() == Some(' ')
-                && matches!(it.next(), Some('╭') | Some('├') | Some('└') | Some(' '))
+                && matches!(it.next(), Some('╭') | Some('┃') | Some('┣') | Some('┗') | Some(' '))
                 // Only the agents-pane segment of the line (the first 60
                 // cells at the 120-wide test size), not the chat/session
                 // text sharing the row.
@@ -488,13 +488,13 @@ mod tests {
             let Some(row) = card_line_of(&lines, name) else {
                 panic!("{dir}: card line {name:?} not drawn");
             };
-            // Grouped cards are indented by 2 past the pane's 2-column padding,
-            // so the picture sits at col 6.
+            // Grouped cards are indented by 4 past the pane's 2-column padding,
+            // so the picture sits at col 8.
             assert!(
                 has_avatar(
                     app.placements(),
                     dir,
-                    6,
+                    8,
                     row as u16,
                     avatar::AVATAR_COLS as u16,
                     avatar::AVATAR_ROWS as u16
@@ -542,11 +542,14 @@ mod tests {
         let jon = card_line_of(&lines, "Review jon").expect("jon card not drawn");
         let lili = card_line_of(&lines, "Review lili").expect("lili card not drawn");
         assert!(root < jon && jon < lili, "master must head its tree: {root} {jon} {lili}");
-        // Connectors sit after the border and the two padding columns.
-        let branch = |row: usize| lines[row].chars().nth(3);
-        assert_eq!(branch(root), Some(' '), "master card must not be indented");
-        assert_eq!(branch(jon), Some('├'));
-        assert_eq!(branch(lili), Some('└'));
+        // The tree rule sits after the border and the two padding columns.
+        let rule = |row: usize| lines[row].chars().nth(5);
+        // The root's avatar covers the rule's column on its own two rows; the
+        // rule shows from the row below it.
+        assert_eq!(rule(root + 2), Some('┃'), "master's rule must run below its avatar");
+        assert_eq!(rule(jon), Some('┣'));
+        assert_eq!(rule(lili), Some('┗'));
+        assert_eq!(rule(lili + 1), Some(' '), "rule runs past the last child's elbow");
     }
 
     #[test]
@@ -562,9 +565,9 @@ mod tests {
             "no group header: {:?}",
             lines.iter().filter(|l| l.contains("/app/x (")).collect::<Vec<_>>()
         );
-        // Branch connectors on the grouped cards (├ non-last, └ last).
-        assert!(lines.iter().any(|l| l.contains('├')), "no ├ branch");
-        assert!(lines.iter().any(|l| l.contains('└')), "no └ branch");
+        // Branch connectors on the grouped cards (┣ non-last, ┗ last).
+        assert!(lines.iter().any(|l| l.contains('┣')), "no ┣ branch");
+        assert!(lines.iter().any(|l| l.contains('┗')), "no ┗ branch");
         // The ungrouped agent's card starts at the margin (no branch before
         // its name on its line).
         let solo_row = card_line_of(&lines, "Solo").unwrap();
@@ -689,19 +692,19 @@ mod tests {
         let buf = render_buffer(&mut app, 120, 40);
         // The fixture agents share the /app/x parent, so they are grouped:
         // a header row at the pane's first inner row (screen row 3), then card
-        // 0 indented by 2 past the padding, with its selection bar at col 5 over
-        // the three content rows (5..=7).
-        assert_eq!(buf.cell((5, 4)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((5, 8)).unwrap().symbol(), " ");
+        // 0 indented by 4 past the padding; its selection bar sits in the margin
+        // (col 3), left of the tree rule (col 5), over the three content rows (5..=7).
+        assert_eq!(buf.cell((3, 4)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((3, 8)).unwrap().symbol(), " ");
         for (row, want) in [(5u16, "╭"), (6, "█"), (7, "╰")] {
-            let cell = buf.cell((5, row)).unwrap();
+            let cell = buf.cell((3, row)).unwrap();
             assert_eq!(cell.symbol(), want, "row {row}");
             assert_eq!(cell.style().fg, Some(Color::Green), "row {row}");
             assert!(cell.style().add_modifier.contains(Modifier::BOLD), "row {row}");
         }
         // The next card, 5 rows down, has no mark at its bar column.
-        assert_eq!(buf.cell((5, 10)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((5, 14)).unwrap().symbol(), " ");
+        assert_ne!(buf.cell((3, 10)).unwrap().symbol(), "█");
+        assert_ne!(buf.cell((3, 14)).unwrap().symbol(), "█");
         // Status icons ride in the badges.
         let lines = render(&mut app, 120, 40);
         assert!(lines.iter().any(|l| l.contains("[● WORKING]")), "no working icon");

@@ -285,7 +285,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
     #[derive(Clone)]
     enum Item {
         Header { path: String, count: usize },
-        Card { idx: usize, grouped: bool, last_in_group: bool },
+        Card { idx: usize, grouped: bool, last_in_group: bool, tree_root: bool },
     }
     impl Item {
         fn height(&self) -> i32 {
@@ -356,12 +356,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     idx,
                     grouped: false,
                     last_in_group: false,
+                    tree_root: true,
                 });
                 for (k, &kid) in kids.iter().enumerate() {
                     seq.push(Item::Card {
                         idx: kid,
                         grouped: true,
                         last_in_group: k + 1 == kids.len(),
+                        tree_root: false,
                     });
                 }
                 continue;
@@ -379,12 +381,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     idx,
                     grouped: true,
                     last_in_group: last_of[&p] == idx,
+                    tree_root: false,
                 });
             }
             None => seq.push(Item::Card {
                 idx,
                 grouped: false,
                 last_in_group: false,
+                tree_root: false,
             }),
         }
     }
@@ -435,11 +439,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 idx,
                 grouped,
                 last_in_group,
+                tree_root,
             } => {
                 visible_cards += 1;
                 let ag = &app.agents[*idx];
                 let selected = *idx == app.sel;
-                let indent = if *grouped { 2 } else { 0 };
+                // Children sit 4 columns in: the tree rule is at +2 (under the
+                // root avatar's centre), its ┣━ stub at +2..+3, then a gap.
+                let indent = if *grouped { 4 } else { 0 };
                 let card = rect(
                     area.x as i32 + indent,
                     y,
@@ -452,31 +459,6 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     (card.width as i32 - 2).max(0),
                     CARD_H - 2,
                 );
-                if *grouped {
-                    // Tree branch in the margin: a vertical rule through
-                    // the card, ├─ (or └─ for the group's last card) on
-                    // the name row.
-                    for row in card.y as i32..card.y as i32 + CARD_H {
-                        let name_row = row == inner.y as i32;
-                        let sym = if name_row {
-                            if *last_in_group { "└" } else { "├" }
-                        } else {
-                            "│"
-                        };
-                        if let Some(cell) = frame.buffer_mut().cell_mut((area.x, row as u16)) {
-                            cell.set_symbol(sym);
-                            cell.set_style(app.styles.dim());
-                        }
-                        if name_row {
-                            if let Some(cell) =
-                                frame.buffer_mut().cell_mut((area.x + 1, row as u16))
-                            {
-                                cell.set_symbol("─");
-                                cell.set_style(app.styles.dim());
-                            }
-                        }
-                    }
-                }
                 if selected {
                     // The selection mark: a thick bar on the left, only as
                     // tall as the card's content rows, capped rounded.
@@ -489,7 +471,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                         } else {
                             "█"
                         };
-                        if let Some(cell) = frame.buffer_mut().cell_mut((card.x, row)) {
+                        if let Some(cell) = frame.buffer_mut().cell_mut((area.x, row)) {
                             cell.set_symbol(symbol);
                             cell.set_style(app.styles.selection_bar());
                         }
@@ -532,6 +514,40 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                         card.height as i32,
                         &app.pics,
                     ));
+                }
+                if *grouped || *tree_root {
+                    // Heavy tree rule at the root avatar's centre column. Drawn
+                    // after the card text, whose padding covers that column on
+                    // the root's rows. The root's rule starts on its avatar's
+                    // top row and runs down through its group. A child's ┣━
+                    // (┗━ for the group's last card) sits on its name row; the
+                    // last child's rule ends there.
+                    let first = if *tree_root { inner.y as i32 } else { card.y as i32 };
+                    let last = if *last_in_group {
+                        inner.y as i32
+                    } else {
+                        card.y as i32 + CARD_H - 1
+                    };
+                    for row in first..=last {
+                        let name_row = *grouped && row == inner.y as i32;
+                        let sym = if name_row {
+                            if *last_in_group { "┗" } else { "┣" }
+                        } else {
+                            "┃"
+                        };
+                        if let Some(cell) = frame.buffer_mut().cell_mut((area.x + 2, row as u16)) {
+                            cell.set_symbol(sym);
+                            cell.set_style(app.styles.dim());
+                        }
+                        if name_row {
+                            if let Some(cell) =
+                                frame.buffer_mut().cell_mut((area.x + 3, row as u16))
+                            {
+                                cell.set_symbol("━");
+                                cell.set_style(app.styles.dim());
+                            }
+                        }
+                    }
                 }
             }
         }
