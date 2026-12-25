@@ -47,7 +47,7 @@ fn main() -> ExitCode {
         }
     };
     if !opts.print {
-        return match go_teams::tui::run(new_feed()) {
+        return match go_teams::tui::run(new_feed(), sessions_dir()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("go-teams: {e}");
@@ -64,12 +64,21 @@ fn main() -> ExitCode {
     }
 }
 
+/// omp's state directory, ~/.omp/agent.
+fn omp_agent_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    PathBuf::from(home).join(".omp/agent")
+}
+
 /// Follows the omp processes under /proc, with transcripts resolved through
 /// ~/.omp/agent/terminal-sessions.
 fn new_feed() -> Feed {
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    let term_dir = PathBuf::from(home).join(".omp/agent/terminal-sessions");
-    Feed::new("/proc", term_dir)
+    Feed::new("/proc", omp_agent_dir().join("terminal-sessions"))
+}
+
+/// Where omp keeps every session transcript, ~/.omp/agent/sessions.
+fn sessions_dir() -> PathBuf {
+    omp_agent_dir().join("sessions")
 }
 
 fn run(w: &mut impl Write, tail: usize) -> io::Result<()> {

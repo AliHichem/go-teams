@@ -7,6 +7,7 @@
 - Readers are keyed by transcript path and rescanned each poll. A reused PID shows its current map entry or argv; there is no start-time check.
 
 ## Transcripts (omp sessions)
+- Earlier sessions (conversation pane list): `sessions.rs` `earlier` reads file names only under the Layout slug below. Start time is parsed from the name; the ID is its first 8 chars. The session currently shown (`session.path`) is excluded. Newest first, selected agent's worktree only. Rows are labelled by `sessions::label` (title, else first user message), which reads that transcript once per path, only for visible rows. `{`/`}` select one; the chat then shows its transcript via `load`.
 - Layout: `~/.omp/agent/sessions/<cwd-slug>/<timestamp>_<sessionId>.jsonl`. Slug is the cwd with `/` replaced by `-`, e.g. `--app-ai-playground-david--`.
 - Only `message` and `custom_message` records are kept. Thinking parts are dropped. Content is a string or an array whose text parts are joined.
 - `sessions::Reader::read_new()` returns records appended since the last call. `restarted()` is true after truncation or replacement, and the reader starts over.

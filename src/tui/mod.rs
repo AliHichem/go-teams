@@ -13,7 +13,9 @@ mod kitty;
 mod text;
 mod view;
 
+use std::collections::HashMap;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::crossterm::event::{
@@ -24,6 +26,7 @@ use ratatui::Frame;
 
 use crate::feed::Feed;
 use crate::model::{self, Agent};
+use crate::sessions::{self, Earlier, Session};
 use avatar::{Avatar, Placement};
 
 /// Time between feed polls.
@@ -34,8 +37,11 @@ const STACK_BELOW: i32 = 100;
 const AGENTS_W: i32 = 72;
 /// Board session details pane width cap, columns.
 const SESSION_W: i32 = 36;
+/// Earlier sessions shown under the conversation title; the rest scroll.
+const HIST_VISIBLE: usize = 5;
 const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [q] Quit";
-const HINTS_CHAT: &str = "[^/v] Scroll  [Tab] Switch Pane  [c/esc] Agents  [q] Quit";
+const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Pane  [c/esc] Agents  [q] Quit";
+const HINTS_HISTORY: &str = "[^/v] Scroll list  [{ }] Select  [Tab] Switch Pane  [esc] Agents  [q] Quit";
 const HINTS_SESSION: &str = "[^/v] Scroll  [Tab] Switch Pane  [esc] Agents  [q] Quit";
 const HINTS_TIMELINE: &str = "[^/v] Navigate  [Tab] Switch Pane  [q] Quit";
 
@@ -136,9 +142,9 @@ impl Styles {
 }
 
 /// Shows the feed until the user quits. The board is the starting view.
-pub fn run(feed: Feed) -> io::Result<()> {
+pub fn run(feed: Feed, sessions_root: PathBuf) -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
-    let mut app = App::new(feed);
+    let mut app = App::new(feed, sessions_root);
     if !app.kitty {
         // Raw mode is on, so the terminal's reply is neither echoed nor line
         // buffered. Without Kitty the pictures fall back to half blocks.
@@ -187,11 +193,13 @@ fn run_loop(
 }
 
 /// Which pane currently has keyboard focus. Tab cycles through them in
-/// declaration order; the focused pane's border is highlighted.
+/// declaration order; the focused pane's border is highlighted. History is
+/// the earlier-sessions list under the conversation title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Focus {
     Agents,
     Chat,
+    History,
     Session,
     Timeline,
 }
@@ -200,7 +208,8 @@ impl Focus {
     fn next(self) -> Focus {
         match self {
             Focus::Agents => Focus::Chat,
-            Focus::Chat => Focus::Session,
+            Focus::Chat => Focus::History,
+            Focus::History => Focus::Session,
             Focus::Session => Focus::Timeline,
             Focus::Timeline => Focus::Agents,
         }
@@ -218,6 +227,19 @@ pub struct App {
     chat_back: usize,
     /// Session detail rows scrolled past the top.
     sess_back: usize,
+    /// Root of omp's transcripts, ~/.omp/agent/sessions.
+    sessions_root: PathBuf,
+    /// Earlier transcripts of the selected agent's worktree, newest first.
+    earlier: Vec<Earlier>,
+    /// Index in `earlier` of the first row the history list shows.
+    hist_back: usize,
+    /// Path of the earlier session shown in the chat; None shows the agent's
+    /// own session.
+    hist_sel: Option<String>,
+    /// The transcript named by `hist_sel`, loaded when it was selected.
+    viewed: Option<Session>,
+    /// Display label per earlier transcript path, read once per path.
+    labels: HashMap<String, String>,
     /// Generated pictures, cached by dir name; grows as new agents appear.
     pics: Vec<Avatar>,
     id_base: u32,
@@ -227,9 +249,10 @@ pub struct App {
 }
 
 impl App {
-    /// A board view over `feed`. Pictures are generated on demand in
+    /// A board view over `feed`, listing earlier sessions from
+    /// `sessions_root`. Pictures are generated on demand in
     /// [`Self::draw`] and cached in `pics`.
-    pub fn new(feed: Feed) -> App {
+    pub fn new(feed: Feed, sessions_root: PathBuf) -> App {
         App {
             feed,
             agents: Vec::new(),
@@ -238,6 +261,12 @@ impl App {
             focus: Focus::Agents,
             chat_back: 0,
             sess_back: 0,
+            sessions_root,
+            earlier: Vec::new(),
+            hist_back: 0,
+            hist_sel: None,
+            viewed: None,
+            labels: HashMap::new(),
             pics: Vec::new(),
             id_base: avatar::id_base(),
             kitty: kitty::use_kitty(),
@@ -259,6 +288,43 @@ impl App {
         }
         self.agents = model::fold(self.feed.live(), SystemTime::now());
         self.sel = clamp(self.sel as isize, self.agents.len());
+        self.earlier = match self.agents.get(self.sel) {
+            Some(ag) => sessions::earlier(&self.sessions_root, &ag.cwd, &ag.session.path),
+            None => Vec::new(),
+        };
+        if self.sel_index().is_none() {
+            self.hist_sel = None;
+            self.viewed = None;
+        }
+        self.scroll_history(0);
+        self.reveal_selected();
+        self.ensure_labels();
+    }
+
+    /// The transcript the chat pane shows: the selected earlier session, else
+    /// the selected agent's own. Needs at least one agent.
+    fn conversation(&self) -> &Session {
+        match &self.viewed {
+            Some(s) => s,
+            None => &self.agents[self.sel].session,
+        }
+    }
+
+    /// Index in `earlier` of the selected earlier session.
+    fn sel_index(&self) -> Option<usize> {
+        let path = self.hist_sel.as_deref()?;
+        self.earlier.iter().position(|e| e.path == path)
+    }
+
+    /// Reads the labels of the rows the history list shows, once per path.
+    fn ensure_labels(&mut self) {
+        let end = (self.hist_back + HIST_VISIBLE).min(self.earlier.len());
+        for e in &self.earlier[self.hist_back.min(end)..end] {
+            if !self.labels.contains_key(&e.path) {
+                let label = sessions::label(Path::new(&e.path));
+                self.labels.insert(e.path.clone(), label);
+            }
+        }
     }
 
     /// Handles a key press. Returns true when the user asked to quit.
@@ -267,7 +333,11 @@ impl App {
             return true;
         }
         let plain = key.modifiers.is_empty();
+        // `{` and `}` are Shift chords on many layouts, so only Ctrl/Alt exclude them.
+        let typed = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
+            KeyCode::Char('{') if typed => self.step_history(-1),
+            KeyCode::Char('}') if typed => self.step_history(1),
             KeyCode::Char('q') if plain => return true,
             KeyCode::Tab if plain => {
                 self.focus = self.focus.next();
@@ -299,6 +369,7 @@ impl App {
     fn up_or_scroll(&mut self) {
         match self.focus {
             Focus::Chat => self.scroll(1),
+            Focus::History => self.scroll_history(-1),
             Focus::Session => self.scroll_session(-1),
             _ => self.move_sel(0, -1),
         }
@@ -308,6 +379,7 @@ impl App {
     fn down_or_scroll(&mut self) {
         match self.focus {
             Focus::Chat => self.scroll(-1),
+            Focus::History => self.scroll_history(1),
             Focus::Session => self.scroll_session(1),
             _ => self.move_sel(0, 1),
         }
@@ -316,6 +388,63 @@ impl App {
     /// Scrolls the session details by `dir` rows, clamped to the row count.
     fn scroll_session(&mut self, dir: isize) {
         self.sess_back = clamp(self.sess_back as isize + dir, 9);
+    }
+
+    /// Scrolls the earlier-sessions list by `dir` rows; the window never
+    /// runs past the last session.
+    fn scroll_history(&mut self, dir: isize) {
+        let last_start = self.earlier.len().saturating_sub(HIST_VISIBLE);
+        self.hist_back = clamp(self.hist_back as isize + dir, last_start + 1);
+        self.ensure_labels();
+    }
+
+    /// Moves the earlier-session selection by `dir`. From the live session
+    /// `}` enters the list at its newest entry; `{` from the newest entry
+    /// returns to the live session.
+    fn step_history(&mut self, dir: isize) {
+        if self.earlier.is_empty() {
+            return;
+        }
+        let next = match (self.sel_index(), dir) {
+            (None, d) if d > 0 => Some(0),
+            (None, _) => None,
+            (Some(0), d) if d < 0 => None,
+            (Some(i), d) => Some(clamp(i as isize + d, self.earlier.len())),
+        };
+        self.select_earlier(next);
+    }
+
+    /// Shows the earlier session at `idx` in the chat (None: the live one).
+    fn select_earlier(&mut self, idx: Option<usize>) {
+        let path = idx.map(|i| self.earlier[i].path.clone());
+        if path == self.hist_sel {
+            return;
+        }
+        self.viewed = match &path {
+            Some(p) => match sessions::load(Path::new(p)) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    self.err = Some(format!("{p}: {e}"));
+                    None
+                }
+            },
+            None => None,
+        };
+        self.hist_sel = path;
+        self.chat_back = 0;
+        self.reveal_selected();
+        self.ensure_labels();
+    }
+
+    /// Scrolls the history window so the selected earlier session is on it.
+    fn reveal_selected(&mut self) {
+        if let Some(i) = self.sel_index() {
+            if i < self.hist_back {
+                self.hist_back = i;
+            } else if i >= self.hist_back + HIST_VISIBLE {
+                self.hist_back = i + 1 - HIST_VISIBLE;
+            }
+        }
     }
 
     /// Generates (once) the picture of every current agent's worktree dir.
@@ -372,6 +501,9 @@ impl App {
         if next != self.sel {
             self.chat_back = 0;
             self.sess_back = 0;
+            self.hist_back = 0;
+            self.hist_sel = None;
+            self.viewed = None;
         }
         self.sel = next;
     }
@@ -412,7 +544,7 @@ mod tests {
 
     /// A board of three sessions, one per worktree dir that has an avatar.
     fn board_app() -> App {
-        let mut app = App::new(Feed::new("/proc", ""));
+        let mut app = App::new(Feed::new("/proc", ""), PathBuf::new());
         app.agents = vec![
             agent("Review mveek", "s1", 1, "/app/x/mveek", State::Working),
             agent("Review jon", "s2", 2, "/app/x/jon", State::Waiting),
@@ -516,7 +648,7 @@ mod tests {
             });
             ag
         };
-        let mut app = App::new(Feed::new("/proc", ""));
+        let mut app = App::new(Feed::new("/proc", ""), PathBuf::new());
         app.agents = vec![
             in_checkout(
                 agent("Review jon", "s1", 1, "/app/w/ai/jon", State::Waiting),
@@ -875,8 +1007,14 @@ mod tests {
             app.on_key(KeyEvent::new(code, KeyModifiers::NONE))
         };
         assert_eq!(app.focus, Focus::Agents);
-        // Tab cycles Agents -> Chat -> Session -> Timeline -> Agents.
-        for want in [Focus::Chat, Focus::Session, Focus::Timeline, Focus::Agents] {
+        // Tab cycles Agents -> Chat -> History -> Session -> Timeline -> Agents.
+        for want in [
+            Focus::Chat,
+            Focus::History,
+            Focus::Session,
+            Focus::Timeline,
+            Focus::Agents,
+        ] {
             assert!(!press(&mut app, KeyCode::Tab));
             assert_eq!(app.focus, want);
         }
@@ -885,6 +1023,7 @@ mod tests {
         assert_eq!(app.focus, Focus::Chat);
         assert!(!press(&mut app, KeyCode::Char('c')));
         assert_eq!(app.focus, Focus::Agents);
+        press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.focus, Focus::Session);
@@ -896,12 +1035,64 @@ mod tests {
         // …scrolls the session pane with Session focused…
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
         assert!(!press(&mut app, KeyCode::Down));
         assert_eq!(app.sel, 1);
         assert_eq!(app.sess_back, 1);
         // …and q and ctrl+c quit.
         assert!(press(&mut app, KeyCode::Char('q')));
         assert!(app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+    }
+
+    #[test]
+    fn history_scroll_shows_five_and_clamps_to_the_list() {
+        let mut app = board_app();
+        let row = |i: usize| Earlier {
+            path: format!("/t/{i}.jsonl"),
+            started: None,
+            id: format!("id{i}"),
+        };
+        app.earlier = (0..7).map(row).collect();
+        app.focus = Focus::History;
+        assert!(!app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
+        assert_eq!(app.hist_back, 1);
+        for _ in 0..10 {
+            app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        // Seven sessions with five visible: the window starts at most at 2.
+        assert_eq!(app.hist_back, 2);
+        assert_eq!(app.chat_back, 0);
+        app.move_sel(0, 1);
+        assert_eq!(app.hist_back, 0);
+    }
+
+    #[test]
+    fn braces_show_earlier_transcripts_and_return_to_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("e.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"session","id":"e1","cwd":"/app/x","timestamp":"2026-12-24T00:00:00Z"}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":"earlier prompt","timestamp":"2026-12-24T00:01:00Z"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut app = board_app();
+        app.earlier = vec![Earlier {
+            path: path.to_string_lossy().into_owned(),
+            started: None,
+            id: "e1".into(),
+        }];
+        let live = app.agents[app.sel].session.path.clone();
+        assert!(!app.on_key(KeyEvent::new(KeyCode::Char('}'), KeyModifiers::SHIFT)));
+        assert_eq!(app.conversation().records[0].text, "earlier prompt");
+        assert_eq!(app.labels[&app.earlier[0].path], "earlier prompt");
+        app.on_key(KeyEvent::new(KeyCode::Char('{'), KeyModifiers::SHIFT));
+        assert_eq!(app.hist_sel, None);
+        assert_eq!(app.conversation().path, live);
     }
 
     #[test]
