@@ -542,7 +542,8 @@ mod tests {
         let jon = card_line_of(&lines, "Review jon").expect("jon card not drawn");
         let lili = card_line_of(&lines, "Review lili").expect("lili card not drawn");
         assert!(root < jon && jon < lili, "master must head its tree: {root} {jon} {lili}");
-        let branch = |row: usize| lines[row].chars().nth(1);
+        // Connectors sit after the border and the two padding columns.
+        let branch = |row: usize| lines[row].chars().nth(3);
         assert_eq!(branch(root), Some(' '), "master card must not be indented");
         assert_eq!(branch(jon), Some('├'));
         assert_eq!(branch(lili), Some('└'));
@@ -606,14 +607,14 @@ mod tests {
             role: "assistant".into(),
             text: "hello".into(),
         }]);
-        let lines = render(&mut app, 140, 40);
+        let lines = render(&mut app, 150, 40);
         let row = line_of(&lines, "02:00:00").expect("bubble head not drawn");
         assert!(lines[row].contains("mveek"));
         assert!(
             has_avatar(
                 app.placements(),
                 "mveek",
-                101,
+                109,
                 row as u16,
                 avatar::MINI_AVATAR_COLS as u16,
                 avatar::MINI_AVATAR_ROWS as u16
@@ -626,8 +627,9 @@ mod tests {
     #[test]
     fn board_fits_width_and_draws_its_panes() {
         // At 120 columns the agents pane takes half the width and leaves the
-        // chat too narrow for its header, so the chat checks run at 140.
-        for w in [140u16, 90u16] {
+        // chat too narrow for its header and placeholder, so the chat checks
+        // run at 150.
+        for w in [150u16, 90u16] {
             let mut app = board_app();
             let lines = render(&mut app, w, 40);
             for (i, l) in lines.iter().enumerate() {
@@ -759,10 +761,11 @@ mod tests {
             .iter()
             .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        // The timeline sits right of the 30-column STATS pane; its plot is
-        // 120 - 30 (stats) - 14 (gutter) = 76 cells wide, borderless.
-        let xb = view::tl_pos(now - Duration::from_secs(60), now - Duration::from_secs(600), now, 76);
-        let cap_x = 30u16 + 14 + xb as u16; // stats pane + gutter + plot position
+        // The timeline sits right of the 30-column STATS pane, inside its
+        // 2-column padding: the plot is 120 - 30 - 4 (padding) - 14 (gutter)
+        // = 72 cells wide.
+        let xb = view::tl_pos(now - Duration::from_secs(60), now - Duration::from_secs(600), now, 72);
+        let cap_x = 30u16 + 2 + 14 + xb as u16; // stats pane + padding + gutter + plot
         assert_eq!(buf.cell((cap_x, lane_row)).unwrap().symbol(), "◗");
         assert!(
             (cap_x + 1..119u16).all(|x| buf.cell((x, lane_row)).unwrap().style().bg
@@ -848,11 +851,11 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("STATS")), "no stats title");
         assert!(lines.iter().any(|l| l.contains("total 400 tokens")), "no total row");
         assert!(
-            lines.iter().any(|l| l.contains("claude-haik") && l.contains("75%")),
+            lines.iter().any(|l| l.contains("claude") && l.contains("75%")),
             "no 75% claude row"
         );
         assert!(
-            lines.iter().any(|l| l.contains("qwen3.7-plu") && l.contains("25%")),
+            lines.iter().any(|l| l.contains("qwen3.7") && l.contains("25%")),
             "no 25% qwen row"
         );
         // The timeline next to it is borderless: its lane row does not start
