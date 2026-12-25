@@ -41,6 +41,10 @@ const CARD_H: i32 = 2;
 const PANE_PAD_X: u16 = 2;
 /// Padding inside every bordered pane's border, rows at the top and bottom.
 const PANE_PAD_Y: u16 = 1;
+/// Content inset of a bordered box: its border plus the pad. The agents pane
+/// is inset this way too, without drawing the border or a box title.
+const BOX_PAD_X: u16 = PANE_PAD_X + 1;
+const BOX_PAD_Y: u16 = PANE_PAD_Y + 1;
 /// Rows a bordered pane takes besides its content: the two borders and the
 /// padding rows above and below.
 const PANE_CHROME_H: i32 = 2 + 2 * PANE_PAD_Y as i32;
@@ -109,10 +113,9 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     }
     let err_h = if app.err.is_some() { 1 } else { 0 };
     let tl_h = timeline_height(app, height);
-    let body_h = (height - 2 - err_h - tl_h).max(6); // top bar and hints take two lines
+    let body_h = (height - 1 - err_h - tl_h).max(6); // the hints take one line
 
-    draw_line(frame, rect(0, 0, width, 1), top_bar(app));
-    let placements = body(app, frame, 1, body_h);
+    let placements = body(app, frame, 0, body_h);
     // Bottom row: the STATS pane on the left, the borderless timeline
     // filling the rest. On narrow terminals the stats pane gives way.
     // Wide: the stats pane is as wide as the agents pane. Narrow: a quarter
@@ -125,13 +128,13 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
         0
     };
     if stats_w > 0 {
-        stats_pane(app, frame, 0, 1 + body_h, stats_w, tl_h);
+        stats_pane(app, frame, 0, body_h, stats_w, tl_h);
     }
-    timeline_pane(app, frame, stats_w, 1 + body_h, width - stats_w, tl_h);
+    timeline_pane(app, frame, stats_w, body_h, width - stats_w, tl_h);
     if let Some(err) = &app.err {
         draw_line(
             frame,
-            rect(0, 1 + body_h + tl_h, width, 1),
+            rect(0, body_h + tl_h, width, 1),
             err_line(app, err, width),
         );
     }
@@ -148,14 +151,6 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
         Line::from(clip(hints, width)),
     );
     placements
-}
-
-/// The count of running sessions and the current time.
-fn top_bar(app: &App) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(format!("AGENTS [{}]", app.agents.len()), app.styles.bold()),
-        Span::raw(format!("  {}", Local::now().format("%H:%M:%S"))),
-    ])
 }
 
 /// Draws the agents pane and the session pane in h lines, starting at line
@@ -191,22 +186,12 @@ fn session_band_h(h: i32) -> i32 {
     (1 + HIST_VISIBLE as i32).min((h - PANE_CHROME_H) / 4)
 }
 
-/// Draws one glyph at (col, row) if it lies on the screen.
-fn put(frame: &mut Frame, col: i32, row: i32, glyph: &str, style: Style) {
-    let area = frame.area();
-    if col < 0 || row < 0 || col >= area.right() as i32 || row >= area.bottom() as i32 {
-        return;
-    }
-    frame
-        .buffer_mut()
-        .set_string(col as u16, row as u16, glyph, style);
-}
-
 /// The session pane at (x, y), w x h: one rounded box holding the earlier
 /// sessions (left of the top band), the selected session's details (right of
-/// it), and the conversation below a rule. The box is highlighted while any
-/// of its three parts has focus. Its content is inset by the same padding as
-/// every other bordered pane. Returns the conversation's pictures.
+/// it), and the conversation below them. The parts are separated by padding
+/// only, with no inner rules. The box is highlighted while any of its three
+/// parts has focus. Its content is inset by the same padding as every other
+/// bordered pane. Returns the conversation's pictures.
 fn session_pane(
     app: &App,
     frame: &mut Frame,
@@ -221,10 +206,10 @@ fn session_pane(
     let (pad_x, pad_y) = (PANE_PAD_X as i32, PANE_PAD_Y as i32);
     let band = session_band_h(h);
     let sel_w = SESSION_W.min((w - 2) / 3);
-    let div = x + 1 + sel_w; // column of the vertical rule in the top band
+    let div = x + 1 + sel_w; // column where the details start, past the earlier sessions
     let top = y + 1 + pad_y; // first row of the top band
-    let rule = top + band + pad_y; // row of the horizontal rule
-    let chat_top = rule + 1 + pad_y; // row of the conversation's header
+    let gap = top + band + pad_y; // blank row between the top band and the conversation
+    let chat_top = gap + 1 + pad_y; // row of the conversation's header
     let chat_h = (y + h - 1 - pad_y) - chat_top; // up to the bottom padding
 
     let focused = matches!(app.focus, Focus::History | Focus::Session | Focus::Chat);
@@ -241,17 +226,6 @@ fn session_pane(
             .border_style(border),
         area,
     );
-    for col in x + 1..x + w - 1 {
-        put(frame, col, rule, "─", border);
-    }
-    for row in y + 1..rule {
-        put(frame, div, row, "│", border);
-    }
-    put(frame, x, rule, "├", border);
-    put(frame, x + w - 1, rule, "┤", border);
-    put(frame, div, y, "┬", border);
-    put(frame, div, rule, "┴", border);
-
     let sel_tw = (sel_w - 2 * pad_x).max(0);
     frame.render_widget(
         Paragraph::new(history_rows(app, sel_tw, band)),
@@ -311,40 +285,59 @@ fn session_pane(
 
 /// The width and height of the agents pane in a board body h lines tall.
 /// Wide terminals cap it at half the width and AGENTS_W columns; stacked,
-/// it takes its cards' rows, the border and the padding, and at most half of
-/// the body.
+/// it takes its cards' rows, the vertical padding, and at most half of the
+/// body.
 fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
+    // Box insets top and bottom, plus the title row.
+    const CHROME_H: i32 = 2 * BOX_PAD_Y as i32 + 1;
     if width < STACK_BELOW {
-        let cards_h = CARD_H * app.agents.len() as i32 + PANE_CHROME_H;
-        return (width, cards_h.min(h / 2).max(PANE_CHROME_H + 1));
+        let cards_h = CARD_H * app.agents.len() as i32 + CHROME_H;
+        return (width, cards_h.min(h / 2).max(CHROME_H + 1));
     }
     (AGENTS_W.min(width / 2), h)
 }
 
-/// Draws the bordered agents pane at (x, y), w x h, with one card per agent,
-/// and returns the cards' avatar placements. The cards sit inside the border
-/// with PANE_PAD_X columns and PANE_PAD_Y rows of padding on every side.
+/// Draws the agents pane at (x, y), w x h: the `AGENTS [n]` title on its first
+/// content row, then one card per agent. The pane is a box inset like a
+/// bordered pane (BOX_PAD_X/BOX_PAD_Y) but draws no border and no box title.
+/// When the cards overflow, the pane's right column is drawn as a rule
+/// carrying the scrollbar; otherwise that column stays blank. Returns the
+/// cards' avatar placements.
 fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Placement> {
     let area = rect(x, y, w, h).intersection(frame.area());
     if area.is_empty() {
         return Vec::new();
     }
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(pane_border(app, Focus::Agents));
-    let inner = block.inner(area).inner(Margin::new(PANE_PAD_X, PANE_PAD_Y));
-    frame.render_widget(block, area);
+    let inner = area.inner(Margin::new(BOX_PAD_X, BOX_PAD_Y));
     if inner.is_empty() {
         return Vec::new();
     }
-    let (imgs, start, visible) = agent_cards(app, frame, inner);
+    let title = Rect::new(inner.x, inner.y, inner.width, 1);
+    draw_line(
+        frame,
+        title,
+        Line::from(Span::styled(
+            format!("AGENTS [{}]", app.agents.len()),
+            app.styles.title(),
+        )),
+    );
+    let cards = Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(1));
+    let (imgs, start, visible) = agent_cards(app, frame, cards);
+    if app.agents.len() > visible {
+        let right = Rect::new(area.right() - 1, area.y, 1, area.height);
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::RIGHT)
+                .border_style(pane_border(app, Focus::Agents)),
+            right,
+        );
+    }
     vscroll(
         app,
         frame,
-        area.x as i32 + area.width as i32 - 1,
-        area.y as i32 + 1,
-        area.height as i32 - 2,
+        area.right() as i32 - 1,
+        cards.y as i32,
+        cards.height as i32,
         Focus::Agents,
         app.agents.len(),
         visible,
@@ -796,7 +789,7 @@ fn stats_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(app.styles.border())
-        .title(" STATS ");
+        .title(Span::styled(" STATS ", app.styles.title()));
     let inner = block.inner(area).inner(Margin::new(PANE_PAD_X, PANE_PAD_Y));
     frame.render_widget(block, area);
     if inner.is_empty() {
@@ -1101,7 +1094,7 @@ fn badge_style(app: &App, s: State) -> Style {
 fn history_rows(app: &App, w: i32, room: i32) -> Vec<Line<'static>> {
     let mut rows = vec![Line::from(Span::styled(
         clip("EARLIER SESSIONS", w),
-        app.styles.bold(),
+        app.styles.title(),
     ))];
     if app.earlier.is_empty() {
         rows.push(Line::from(Span::styled(clip("none", w), app.styles.dim())));
@@ -1129,11 +1122,11 @@ fn history_rows(app: &App, w: i32, room: i32) -> Vec<Line<'static>> {
 /// the chat is scrolled.
 fn chat_header(app: &App) -> Line<'static> {
     if app.agents.is_empty() {
-        return Line::from(Span::styled("CONVERSATION", app.styles.bold()));
+        return Line::from(Span::styled("CONVERSATION", app.styles.title()));
     }
     let ag = &app.agents[app.sel];
     let mut spans = vec![
-        Span::styled(format!("CONVERSATION: {}", ag.name), app.styles.bold()),
+        Span::styled(format!("CONVERSATION: {}", ag.name), app.styles.title()),
         Span::raw(" <-> team"),
     ];
     if app.chat_back > 0 {
@@ -1335,7 +1328,7 @@ fn session_rows(app: &App, w: i32, room: i32) -> Vec<Line<'static>> {
     let mut rows: Vec<Line<'static>> = vec![
         Line::from(Span::styled(
             clip(&format!("SESSION {}", ag.name), w),
-            app.styles.bold(),
+            app.styles.title(),
         )),
         Line::from(clip(&kv("key", &ag.key), w)),
         Line::from(clip(&kv("pid", &ag.pid.to_string()), w)),

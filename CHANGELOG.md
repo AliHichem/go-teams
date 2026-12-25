@@ -6,6 +6,27 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
+### Added
+
+- One session pane: earlier sessions, details, and chat merged, with the
+  session strip (earlier-sessions selector on the left) above the chat.
+  Earlier sessions are labelled by title and stepped with `{` / `}`.
+- Tool results hidden in chat by default; `t` toggles them.
+- Short agent names derived from the cwd, with collision fallbacks.
+- `just integrate` (dry run unless `--apply`) backed by
+  `scripts/git/integrate-worktrees.sh`, plus `just rebase` for idle
+  worktrees, and the integrate skill for merging `jon`/`lili`/`david`
+  into master.
+
+### Changed
+
+- Layout polish pass: top bar dropped, boxed agents pane with orange
+  titles, inner session-pane rules removed, selected card outlined in a
+  rounded box with a green title, every pane padded on all sides.
+- A running master shows as the root of its linked worktrees.
+
 ## [0.4.0] - 2026-12-24
 
 The board grows stats, a timeline, and worktree structure.
