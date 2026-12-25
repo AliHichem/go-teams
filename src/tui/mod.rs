@@ -595,17 +595,14 @@ mod tests {
         lines.iter().position(|l| l.contains(sub))
     }
 
-    /// The index of the first agent-card line containing `sub`. Card lines start
-    /// with the agents pane border; the card's avatar or tree rule sits right
-    /// after it, so the check looks only at the agents-pane segment.
+    /// The index of the first agent-card line containing `sub`. The check looks
+    /// only at the agents-pane segment, not the chat/session text on the row.
     fn card_line_of(lines: &[String], sub: &str) -> Option<usize> {
-        lines.iter().position(|l| {
-            l.starts_with('│')
-                // Only the agents-pane segment of the line (the first 60
-                // cells at the 120-wide test size), not the chat/session
-                // text sharing the row.
-                && l.chars().take(60).collect::<String>().contains(sub)
-        })
+        // Only the agents-pane segment of the line (the first 60 cells at the
+        // 120-wide test size), not the chat/session text sharing the row.
+        lines
+            .iter()
+            .position(|l| l.chars().take(60).collect::<String>().contains(sub))
     }
 
     /// Whether `placements` has `name`'s picture at (col, row) in a cols x rows block.
@@ -635,12 +632,12 @@ mod tests {
                 panic!("{dir}: card line {name:?} not drawn");
             };
             // Grouped cards are indented by 4 past the pane's 2-column padding,
-            // so the picture sits at col 7.
+            // so the picture sits at col 6.
             assert!(
                 has_avatar(
                     app.placements(),
                     dir,
-                    7,
+                    6,
                     row as u16,
                     avatar::AVATAR_COLS as u16,
                     avatar::AVATAR_ROWS as u16
@@ -691,8 +688,8 @@ mod tests {
             root < jon && jon < lili,
             "master must head its tree: {root} {jon} {lili}"
         );
-        // The tree rule sits after the border and the two padding columns.
-        let rule = |row: usize| lines[row].chars().nth(5);
+        // The tree rule sits after the two padding columns.
+        let rule = |row: usize| lines[row].chars().nth(4);
         // The root's two rows are its avatar; the first child's elbow follows
         // directly beneath it.
         assert_eq!(rule(jon), Some('┣'));
@@ -848,9 +845,10 @@ mod tests {
                     "width {w}: kanban lane still drawn: {l:?}"
                 );
             }
+            // The agents pane has no border: its top padding row starts blank.
             assert!(
-                lines[1].starts_with("╭"),
-                "width {w}: row 1 is not the agents pane: {:?}",
+                lines[1].starts_with(' '),
+                "width {w}: agents pane has a border: {:?}",
                 lines[1]
             );
         }
@@ -862,11 +860,31 @@ mod tests {
         for (w, want) in [(120u16, 60usize), (145u16, 72), (100u16, 50)] {
             let mut app = board_app();
             let lines = render(&mut app, w, 40);
-            let chars: Vec<char> = lines[1].chars().collect();
-            let first = chars.iter().position(|&c| c == '╭').unwrap();
-            let end = chars.iter().position(|&c| c == '╮').unwrap();
-            assert_eq!(end - first + 1, want, "width {w}: first pane width");
+            // The session pane's top-left corner sits right after the agents pane.
+            let first = lines[1].chars().position(|c| c == '╭').unwrap();
+            assert_eq!(first, want, "width {w}: agents pane width");
         }
+    }
+
+    #[test]
+    fn agents_pane_right_rule_shows_only_while_scrolling() {
+        let mut app = board_app();
+        let lines = render(&mut app, 120, 40);
+        // The agents pane's rows run from row 2 down to the STATS pane's top
+        // border, which sits under it at the same width.
+        let pane_w = lines[1].chars().position(|c| c == '╭').unwrap();
+        let rule_col = pane_w - 1;
+        let stats = lines.iter().position(|l| l.contains("STATS")).unwrap();
+        let rule_at = |lines: &[String]| {
+            (2..stats).any(|r| lines[r].chars().nth(rule_col) == Some('│'))
+        };
+        assert!(!rule_at(&lines), "rule drawn although the cards fit");
+
+        app.agents = (0..30)
+            .map(|i| agent(&format!("A{i}"), &format!("k{i}"), i, "/app/x/a", State::Idle))
+            .collect();
+        let lines = render(&mut app, 120, 40);
+        assert!(rule_at(&lines), "no rule while the cards scroll");
     }
 
     #[test]
@@ -1330,7 +1348,7 @@ mod tests {
         let lines = render(&mut app, 120, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
-            has_avatar(app.placements(), "brand-new-dir", 3, row as u16, 4, 2),
+            has_avatar(app.placements(), "brand-new-dir", 2, row as u16, 4, 2),
             "brand-new-dir: no picture at row {row}: {:?}",
             app.placements()
         );
@@ -1345,7 +1363,7 @@ mod tests {
         let lines = render(&mut app, 120, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
-            has_avatar(app.placements(), "go-teams", 3, row as u16, 4, 2),
+            has_avatar(app.placements(), "go-teams", 2, row as u16, 4, 2),
             "go-teams: no picture at row {row}: {:?}",
             app.placements()
         );

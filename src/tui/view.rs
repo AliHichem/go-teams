@@ -311,40 +311,47 @@ fn session_pane(
 
 /// The width and height of the agents pane in a board body h lines tall.
 /// Wide terminals cap it at half the width and AGENTS_W columns; stacked,
-/// it takes its cards' rows, the border and the padding, and at most half of
-/// the body.
+/// it takes its cards' rows, the vertical padding, and at most half of the
+/// body.
 fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
+    const CHROME_H: i32 = 2 * PANE_PAD_Y as i32;
     if width < STACK_BELOW {
-        let cards_h = CARD_H * app.agents.len() as i32 + PANE_CHROME_H;
-        return (width, cards_h.min(h / 2).max(PANE_CHROME_H + 1));
+        let cards_h = CARD_H * app.agents.len() as i32 + CHROME_H;
+        return (width, cards_h.min(h / 2).max(CHROME_H + 1));
     }
     (AGENTS_W.min(width / 2), h)
 }
 
-/// Draws the bordered agents pane at (x, y), w x h, with one card per agent,
-/// and returns the cards' avatar placements. The cards sit inside the border
-/// with PANE_PAD_X columns and PANE_PAD_Y rows of padding on every side.
+/// Draws the agents pane at (x, y), w x h, with one card per agent, and
+/// returns the cards' avatar placements. The pane has no border of its own:
+/// the cards sit with PANE_PAD_X columns and PANE_PAD_Y rows of padding on
+/// every side. When the cards overflow, the pane's right column is drawn as a
+/// rule carrying the scrollbar; otherwise that column stays blank.
 fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Placement> {
     let area = rect(x, y, w, h).intersection(frame.area());
     if area.is_empty() {
         return Vec::new();
     }
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(pane_border(app, Focus::Agents));
-    let inner = block.inner(area).inner(Margin::new(PANE_PAD_X, PANE_PAD_Y));
-    frame.render_widget(block, area);
+    let inner = area.inner(Margin::new(PANE_PAD_X, PANE_PAD_Y));
     if inner.is_empty() {
         return Vec::new();
     }
     let (imgs, start, visible) = agent_cards(app, frame, inner);
+    if app.agents.len() > visible {
+        let right = Rect::new(area.right() - 1, area.y, 1, area.height);
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::RIGHT)
+                .border_style(pane_border(app, Focus::Agents)),
+            right,
+        );
+    }
     vscroll(
         app,
         frame,
-        area.x as i32 + area.width as i32 - 1,
-        area.y as i32 + 1,
-        area.height as i32 - 2,
+        area.right() as i32 - 1,
+        inner.y as i32,
+        inner.height as i32,
         Focus::Agents,
         app.agents.len(),
         visible,
