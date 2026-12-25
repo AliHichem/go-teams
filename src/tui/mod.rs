@@ -33,9 +33,9 @@ pub const POLL_EVERY: Duration = Duration::from_millis(500);
 const STACK_BELOW: i32 = 100;
 /// Board agents pane width cap, columns. The pane takes at most half the width.
 const AGENTS_W: i32 = 72;
-/// Board session details pane width cap, columns.
+/// Board session details pane width cap, columns; also the earlier-sessions selector's.
 const SESSION_W: i32 = 36;
-/// Earlier sessions shown under the conversation title; the rest scroll.
+/// Earlier sessions shown in the selector; the rest scroll.
 const HIST_VISIBLE: usize = 5;
 const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [t] Tools  [q] Quit";
 const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Pane  [c/esc] Agents  [t] Tools  [q] Quit";
@@ -197,7 +197,7 @@ fn run_loop(
 
 /// Which pane currently has keyboard focus. Tab cycles through them in
 /// declaration order; the focused pane's border is highlighted. History is
-/// the earlier-sessions list under the conversation title.
+/// the earlier-sessions selector beside the session details.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Focus {
     Agents,
@@ -796,7 +796,7 @@ mod tests {
             has_avatar(
                 app.placements(),
                 "mveek",
-                109,
+                145,
                 row as u16,
                 avatar::MINI_AVATAR_COLS as u16,
                 avatar::MINI_AVATAR_ROWS as u16
@@ -1084,7 +1084,7 @@ mod tests {
         assert!(thumb_on(&buf, 59, 1, 30), "no agents thumb on overflow");
         assert!(thumb_on(&buf, 119, 15, 30), "no timeline thumb on overflow");
 
-        // A long conversation overflows the chat pane (right border col 83).
+        // A long conversation overflows the chat pane (right border col 119).
         let mut app = board_app();
         app.agents[0].session.records = std::rc::Rc::new(
             (0..30)
@@ -1096,13 +1096,13 @@ mod tests {
                 .collect(),
         );
         let buf = render_buffer(&mut app, 120, 40);
-        assert!(thumb_on(&buf, 83, 1, 30), "no chat thumb on overflow");
+        assert!(thumb_on(&buf, 119, 1, 30), "no chat thumb on overflow");
 
-        // The 8-row session pane overflows a short terminal.
+        // The session details overflow their band (right border col 119).
         let mut app = board_app();
         app.sess_back = 2;
-        let buf = render_buffer(&mut app, 120, 14);
-        assert!(thumb_on(&buf, 119, 1, 10), "no session thumb on overflow");
+        let buf = render_buffer(&mut app, 120, 40);
+        assert!(thumb_on(&buf, 119, 1, 8), "no session thumb on overflow");
     }
 
     #[test]
