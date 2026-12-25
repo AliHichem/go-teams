@@ -103,6 +103,11 @@ impl Styles {
         }
     }
 
+    /// Pane titles: bold orange.
+    pub(super) fn title(self) -> Style {
+        self.bold_fg(208)
+    }
+
     pub(super) fn border(self) -> Style {
         Style::default()
     }
@@ -631,13 +636,13 @@ mod tests {
             let Some(row) = card_line_of(&lines, name) else {
                 panic!("{dir}: card line {name:?} not drawn");
             };
-            // Grouped cards are indented by 4 past the pane's 2-column padding,
-            // so the picture sits at col 6.
+            // Grouped cards are indented by 4 past the pane's 3-column inset,
+            // so the picture sits at col 7.
             assert!(
                 has_avatar(
                     app.placements(),
                     dir,
-                    6,
+                    7,
                     row as u16,
                     avatar::AVATAR_COLS as u16,
                     avatar::AVATAR_ROWS as u16
@@ -688,8 +693,8 @@ mod tests {
             root < jon && jon < lili,
             "master must head its tree: {root} {jon} {lili}"
         );
-        // The tree rule sits after the two padding columns.
-        let rule = |row: usize| lines[row].chars().nth(4);
+        // The tree rule sits after the three inset columns.
+        let rule = |row: usize| lines[row].chars().nth(5);
         // The root's two rows are its avatar; the first child's elbow follows
         // directly beneath it.
         assert_eq!(rule(jon), Some('┣'));
@@ -845,11 +850,11 @@ mod tests {
                     "width {w}: kanban lane still drawn: {l:?}"
                 );
             }
-            // The agents pane has no border: its top padding row starts blank.
+            // The agents pane has no border: its title row starts blank.
             assert!(
-                lines[1].starts_with(' '),
+                lines[0].starts_with(' '),
                 "width {w}: agents pane has a border: {:?}",
-                lines[1]
+                lines[0]
             );
         }
     }
@@ -861,7 +866,7 @@ mod tests {
             let mut app = board_app();
             let lines = render(&mut app, w, 40);
             // The session pane's top-left corner sits right after the agents pane.
-            let first = lines[1].chars().position(|c| c == '╭').unwrap();
+            let first = lines[0].chars().position(|c| c == '╭').unwrap();
             assert_eq!(first, want, "width {w}: agents pane width");
         }
     }
@@ -872,7 +877,7 @@ mod tests {
         let lines = render(&mut app, 120, 40);
         // The agents pane's rows run from row 2 down to the STATS pane's top
         // border, which sits under it at the same width.
-        let pane_w = lines[1].chars().position(|c| c == '╭').unwrap();
+        let pane_w = lines[0].chars().position(|c| c == '╭').unwrap();
         let rule_col = pane_w - 1;
         let stats = lines.iter().position(|l| l.contains("STATS")).unwrap();
         let rule_at = |lines: &[String]| {
@@ -1348,7 +1353,7 @@ mod tests {
         let lines = render(&mut app, 120, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
-            has_avatar(app.placements(), "brand-new-dir", 2, row as u16, 4, 2),
+            has_avatar(app.placements(), "brand-new-dir", 3, row as u16, 4, 2),
             "brand-new-dir: no picture at row {row}: {:?}",
             app.placements()
         );
@@ -1363,7 +1368,7 @@ mod tests {
         let lines = render(&mut app, 120, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
-            has_avatar(app.placements(), "go-teams", 2, row as u16, 4, 2),
+            has_avatar(app.placements(), "go-teams", 3, row as u16, 4, 2),
             "go-teams: no picture at row {row}: {:?}",
             app.placements()
         );
