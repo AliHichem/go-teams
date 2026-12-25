@@ -1,6 +1,6 @@
 ---
 name: integrate
-description: Master only. Merge committed work from every worktree (ai/jon, ai/lili, ai/david) into master, resolve conflicts keeping the worktree's changes, then fast-forward idle worktrees onto master.
+description: Master only. Merge committed work from every worktree (jon, lili, ai/david) into master, resolve conflicts keeping the worktree's changes, then fast-forward idle worktrees onto master.
 ---
 # Integrate worktrees (master only)
 
