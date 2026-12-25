@@ -24,6 +24,7 @@ use ratatui::Frame;
 
 use crate::feed::Feed;
 use crate::model::{self, Agent};
+use crate::sessions::Record;
 use avatar::{Avatar, Placement};
 
 /// Time between feed polls.
@@ -34,8 +35,8 @@ const STACK_BELOW: i32 = 100;
 const AGENTS_W: i32 = 72;
 /// Board session details pane width cap, columns.
 const SESSION_W: i32 = 36;
-const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [q] Quit";
-const HINTS_CHAT: &str = "[^/v] Scroll  [Tab] Switch Pane  [c/esc] Agents  [q] Quit";
+const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [t] Tools  [q] Quit";
+const HINTS_CHAT: &str = "[^/v] Scroll  [Tab] Switch Pane  [c/esc] Agents  [t] Tools  [q] Quit";
 const HINTS_SESSION: &str = "[^/v] Scroll  [Tab] Switch Pane  [esc] Agents  [q] Quit";
 const HINTS_TIMELINE: &str = "[^/v] Navigate  [Tab] Switch Pane  [q] Quit";
 
@@ -218,6 +219,8 @@ pub struct App {
     chat_back: usize,
     /// Session detail rows scrolled past the top.
     sess_back: usize,
+    /// Whether the chat shows tool results (toggled by `t`).
+    show_tools: bool,
     /// Generated pictures, cached by dir name; grows as new agents appear.
     pics: Vec<Avatar>,
     id_base: u32,
@@ -238,6 +241,7 @@ impl App {
             focus: Focus::Agents,
             chat_back: 0,
             sess_back: 0,
+            show_tools: false,
             pics: Vec::new(),
             id_base: avatar::id_base(),
             kitty: kitty::use_kitty(),
@@ -280,6 +284,7 @@ impl App {
                 };
             }
             KeyCode::Esc if plain => self.focus = Focus::Agents,
+            KeyCode::Char('t') if plain => self.show_tools = !self.show_tools,
             KeyCode::Up if plain => self.up_or_scroll(),
             KeyCode::Char('k') if plain => self.up_or_scroll(),
             KeyCode::Down if plain => self.down_or_scroll(),
@@ -346,18 +351,26 @@ impl App {
         }
     }
 
+    /// Whether the chat leaves `r` out: tool results while tools are hidden.
+    pub(super) fn hides_in_chat(&self, r: &Record) -> bool {
+        !self.show_tools && r.role == "toolResult"
+    }
+
     /// Moves the chat back (dir > 0, older messages) or forward (dir < 0)
-    /// within the selected session's messages.
+    /// within the selected session's messages. Hidden messages are stepped
+    /// over, so each press moves the chat by a shown message.
     fn scroll(&mut self, dir: isize) {
         if self.agents.is_empty() {
             return;
         }
-        let last = self.agents[self.sel]
-            .session
-            .records
-            .len()
-            .saturating_sub(1);
-        self.chat_back = clamp(self.chat_back as isize + dir, last + 1);
+        let recs = &self.agents[self.sel].session.records;
+        let last = recs.len() as isize - 1;
+        // chat_back k makes recs[last - k] the newest message in view.
+        let mut back = self.chat_back as isize + dir;
+        while (0..=last).contains(&back) && self.hides_in_chat(&recs[(last - back) as usize]) {
+            back += dir;
+        }
+        self.chat_back = clamp(back, recs.len());
     }
 
     /// Shifts the selection by one agent (vertical keys, or horizontal keys
@@ -707,6 +720,49 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("[● WORKING]")), "no working icon");
         assert!(lines.iter().any(|l| l.contains("[◆ WAITING]")), "no waiting icon");
         assert!(lines.iter().any(|l| l.contains("[○ IDLE]")), "no idle icon");
+    }
+
+    #[test]
+    fn t_toggles_tool_results_in_chat() {
+        let mut app = board_app();
+        let fixed = chrono::FixedOffset::east_opt(0).unwrap();
+        let rec = |role: &str, text: &str| Record {
+            time: Some(Utc::now().with_timezone(&fixed)),
+            role: role.into(),
+            text: text.into(),
+        };
+        app.agents[0].session.records = std::rc::Rc::new(vec![
+            rec("user", "ask"),
+            rec("toolResult", "TOOLOUT"),
+            rec("assistant", "done"),
+        ]);
+        let hidden = render(&mut app, 120, 40);
+        assert!(!hidden.iter().any(|l| l.contains("TOOLOUT")), "tool result shown while hidden");
+        app.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
+        let shown = render(&mut app, 120, 40);
+        assert!(shown.iter().any(|l| l.contains("TOOLOUT")), "tool result hidden after t");
+    }
+
+    #[test]
+    fn scroll_steps_past_hidden_tool_results() {
+        let mut app = board_app();
+        let fixed = chrono::FixedOffset::east_opt(0).unwrap();
+        let rec = |role: &str| Record {
+            time: Some(Utc::now().with_timezone(&fixed)),
+            role: role.into(),
+            text: "x".into(),
+        };
+        app.agents[0].session.records = std::rc::Rc::new(vec![
+            rec("user"),
+            rec("toolResult"),
+            rec("assistant"),
+        ]);
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        // Up with tools hidden skips the tool result between the two messages.
+        app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(app.chat_back, 2, "up did not skip the hidden tool result");
+        app.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(app.chat_back, 0, "down did not skip the hidden tool result");
     }
 
     #[test]

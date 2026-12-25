@@ -1053,6 +1053,9 @@ fn chat_rows(
     let mut first_shown = 0usize;
     for i in (0..end).rev() {
         let r = &recs[i];
+        if app.hides_in_chat(r) {
+            continue;
+        }
         let (_, own) = sender_of(&ag.name, r);
         let pic = own && has_pic;
         let lines = bubble_lines(app, &ag.name, r, w, bw, pic);
