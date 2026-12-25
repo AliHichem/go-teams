@@ -30,8 +30,8 @@ use avatar::{Avatar, Placement};
 pub const POLL_EVERY: Duration = Duration::from_millis(500);
 /// Board panes stack vertically narrower than this, columns.
 const STACK_BELOW: i32 = 100;
-/// Board agents pane width cap, columns. The pane takes at most 40% of the width.
-const AGENTS_W: i32 = 56;
+/// Board agents pane width cap, columns. The pane takes at most half the width.
+const AGENTS_W: i32 = 72;
 /// Board session details pane width cap, columns.
 const SESSION_W: i32 = 36;
 const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [q] Quit";
@@ -449,18 +449,20 @@ mod tests {
     }
 
     /// The index of the first agent-card line containing `sub`. Card lines start
-    /// with the agents pane border and then the selection bar (`╭` selected),
-    /// a group branch (`├`/`└`), or a blank margin — unlike the chat and
-    /// session panes whose text starts right after their border.
+    /// with the agents pane border, two padding columns, then the selection bar
+    /// (`╭` selected), a group branch (`├`/`└`), or a blank margin — unlike the
+    /// chat and session panes whose text starts right after their border.
     fn card_line_of(lines: &[String], sub: &str) -> Option<usize> {
         lines.iter().position(|l| {
             let mut it = l.chars();
             it.next() == Some('│')
+                && it.next() == Some(' ')
+                && it.next() == Some(' ')
                 && matches!(it.next(), Some('╭') | Some('├') | Some('└') | Some(' '))
-                // Only the agents-pane segment of the line (the first 48
+                // Only the agents-pane segment of the line (the first 60
                 // cells at the 120-wide test size), not the chat/session
                 // text sharing the row.
-                && l.chars().take(48).collect::<String>().contains(sub)
+                && l.chars().take(60).collect::<String>().contains(sub)
         })
     }
 
@@ -486,12 +488,13 @@ mod tests {
             let Some(row) = card_line_of(&lines, name) else {
                 panic!("{dir}: card line {name:?} not drawn");
             };
-            // Grouped cards are indented by 2, so the picture sits at col 4.
+            // Grouped cards are indented by 2 past the pane's 2-column padding,
+            // so the picture sits at col 6.
             assert!(
                 has_avatar(
                     app.placements(),
                     dir,
-                    4,
+                    6,
                     row as u16,
                     avatar::AVATAR_COLS as u16,
                     avatar::AVATAR_ROWS as u16
@@ -603,14 +606,14 @@ mod tests {
             role: "assistant".into(),
             text: "hello".into(),
         }]);
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 140, 40);
         let row = line_of(&lines, "02:00:00").expect("bubble head not drawn");
         assert!(lines[row].contains("mveek"));
         assert!(
             has_avatar(
                 app.placements(),
                 "mveek",
-                81,
+                101,
                 row as u16,
                 avatar::MINI_AVATAR_COLS as u16,
                 avatar::MINI_AVATAR_ROWS as u16
@@ -622,7 +625,9 @@ mod tests {
 
     #[test]
     fn board_fits_width_and_draws_its_panes() {
-        for w in [120u16, 90u16] {
+        // At 120 columns the agents pane takes half the width and leaves the
+        // chat too narrow for its header, so the chat checks run at 140.
+        for w in [140u16, 90u16] {
             let mut app = board_app();
             let lines = render(&mut app, w, 40);
             for (i, l) in lines.iter().enumerate() {
@@ -665,8 +670,8 @@ mod tests {
 
     #[test]
     fn agents_pane_is_wider() {
-        // 40% of the width, capped at AGENTS_W (56); the old cap was width/3 (40 at 120).
-        for (w, want) in [(120u16, 48usize), (145u16, 56), (100u16, 40)] {
+        // Half the width, capped at AGENTS_W (72).
+        for (w, want) in [(120u16, 60usize), (145u16, 72), (100u16, 50)] {
             let mut app = board_app();
             let lines = render(&mut app, w, 40);
             let chars: Vec<char> = lines[1].chars().collect();
@@ -681,19 +686,20 @@ mod tests {
         let mut app = board_app();
         let buf = render_buffer(&mut app, 120, 40);
         // The fixture agents share the /app/x parent, so they are grouped:
-        // a header row at inner row 2, then card 0 indented by 2 with its
-        // selection bar at col 3 over the three content rows (4..=6).
-        assert_eq!(buf.cell((3, 3)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((3, 7)).unwrap().symbol(), " ");
-        for (row, want) in [(4u16, "╭"), (5, "█"), (6, "╰")] {
-            let cell = buf.cell((3, row)).unwrap();
+        // a header row at the pane's first inner row (screen row 3), then card
+        // 0 indented by 2 past the padding, with its selection bar at col 5 over
+        // the three content rows (5..=7).
+        assert_eq!(buf.cell((5, 4)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((5, 8)).unwrap().symbol(), " ");
+        for (row, want) in [(5u16, "╭"), (6, "█"), (7, "╰")] {
+            let cell = buf.cell((5, row)).unwrap();
             assert_eq!(cell.symbol(), want, "row {row}");
             assert_eq!(cell.style().fg, Some(Color::Green), "row {row}");
             assert!(cell.style().add_modifier.contains(Modifier::BOLD), "row {row}");
         }
         // The next card, 5 rows down, has no mark at its bar column.
-        assert_eq!(buf.cell((3, 9)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((3, 13)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((5, 10)).unwrap().symbol(), " ");
+        assert_eq!(buf.cell((5, 14)).unwrap().symbol(), " ");
         // Status icons ride in the badges.
         let lines = render(&mut app, 120, 40);
         assert!(lines.iter().any(|l| l.contains("[● WORKING]")), "no working icon");
@@ -781,10 +787,10 @@ mod tests {
             (y0..=y1).any(|y| buf.cell((x, y)).map(|c| c.symbol()) == Some("█"))
         }
         // Nothing overflows with three quiet agents at 120x40: no thumbs on
-        // the agents pane's right border (col 47) or the timeline's (col 119).
+        // the agents pane's right border (col 59) or the timeline's (col 119).
         let mut app = board_app();
         let buf = render_buffer(&mut app, 120, 40);
-        assert!(!thumb_on(&buf, 47, 1, 38), "agents thumb without overflow");
+        assert!(!thumb_on(&buf, 59, 1, 38), "agents thumb without overflow");
         assert!(!thumb_on(&buf, 119, 28, 38), "timeline thumb without overflow");
 
         // Fifteen agents overflow the agents pane (visible cards < 15) and
@@ -799,7 +805,7 @@ mod tests {
             ));
         }
         let buf = render_buffer(&mut app, 120, 40);
-        assert!(thumb_on(&buf, 47, 1, 30), "no agents thumb on overflow");
+        assert!(thumb_on(&buf, 59, 1, 30), "no agents thumb on overflow");
         assert!(thumb_on(&buf, 119, 15, 30), "no timeline thumb on overflow");
 
         // A long conversation overflows the chat pane (right border col 83).
@@ -982,7 +988,7 @@ mod tests {
         let lines = render(&mut app, 120, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
-            has_avatar(app.placements(), "brand-new-dir", 2, row as u16, 4, 2),
+            has_avatar(app.placements(), "brand-new-dir", 4, row as u16, 4, 2),
             "brand-new-dir: no picture at row {row}: {:?}",
             app.placements()
         );
@@ -997,7 +1003,7 @@ mod tests {
         let lines = render(&mut app, 120, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
-            has_avatar(app.placements(), "go-teams", 2, row as u16, 4, 2),
+            has_avatar(app.placements(), "go-teams", 4, row as u16, 4, 2),
             "go-teams: no picture at row {row}: {:?}",
             app.placements()
         );

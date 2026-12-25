@@ -8,7 +8,7 @@
 use std::time::{Duration, SystemTime};
 
 use chrono::Local;
-use ratatui::layout::Rect;
+use ratatui::layout::{Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -38,6 +38,13 @@ const NAME_COLOURS: [u8; 12] = [2, 3, 4, 5, 6, 1, 9, 10, 11, 12, 13, 14];
 /// with the state badge at its right, cwd, newest message) between blank
 /// padding rows.
 const CARD_H: i32 = 5;
+/// Agents pane padding inside its border, columns on each side.
+const PANE_PAD_X: u16 = 2;
+/// Agents pane padding inside its border, rows at the top and bottom.
+const PANE_PAD_Y: u16 = 1;
+/// Rows the agents pane takes besides its cards: the two borders and the
+/// padding rows above and below.
+const PANE_CHROME_H: i32 = 2 + 2 * PANE_PAD_Y as i32;
 
 /// Renders the app's current view into `frame` and returns the avatar
 /// placements of the frame.
@@ -203,18 +210,20 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
 }
 
 /// The width and height of the agents pane in a board body h lines tall.
-/// Wide terminals cap it at 40% of the width and AGENTS_W columns; stacked,
-/// it takes its cards' rows and at most half of the body.
+/// Wide terminals cap it at half the width and AGENTS_W columns; stacked,
+/// it takes its cards' rows, the border and the padding, and at most half of
+/// the body.
 fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
     if width < STACK_BELOW {
-        let cards_h = CARD_H * app.agents.len() as i32 + 2;
-        return (width, cards_h.min(h / 2).max(3));
+        let cards_h = CARD_H * app.agents.len() as i32 + PANE_CHROME_H;
+        return (width, cards_h.min(h / 2).max(PANE_CHROME_H + 1));
     }
-    (AGENTS_W.min(width * 2 / 5), h)
+    (AGENTS_W.min(width / 2), h)
 }
 
 /// Draws the bordered agents pane at (x, y), w x h, with one card per agent,
-/// and returns the cards' avatar placements.
+/// and returns the cards' avatar placements. The cards sit inside the border
+/// with PANE_PAD_X columns and PANE_PAD_Y rows of padding on every side.
 fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Placement> {
     let area = rect(x, y, w, h).intersection(frame.area());
     if area.is_empty() {
@@ -224,7 +233,7 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(pane_border(app, Focus::Agents));
-    let inner = block.inner(area);
+    let inner = block.inner(area).inner(Margin::new(PANE_PAD_X, PANE_PAD_Y));
     frame.render_widget(block, area);
     if inner.is_empty() {
         return Vec::new();
