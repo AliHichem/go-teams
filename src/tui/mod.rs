@@ -1,6 +1,6 @@
 //! Shows the running omp sessions: a top bar, then three panes (the
-//! selectable agents list, each session a card with a thick green bar on
-//! its left when selected; the selected session's conversation as chat;
+//! selectable agents list, each session a card with a rounded outline when
+//! selected; the selected session's conversation as chat;
 //! and the selected session's details), with a full-width timeline of
 //! every agent's activity underneath. Tab cycles keyboard focus between
 //! the panes (the focused pane's border is highlighted); up/down then act
@@ -18,9 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use ratatui::crossterm::event::{
-    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::Frame;
 
@@ -97,7 +95,9 @@ impl Styles {
 
     pub(super) fn bold_fg(self, c: u8) -> Style {
         if self.colour {
-            Style::default().fg(Color::Indexed(c)).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(Color::Indexed(c))
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
         }
@@ -132,12 +132,15 @@ impl Styles {
         }
     }
 
-    /// Selection bar of the selected agent card: green and heavy.
-    pub(super) fn selection_bar(self) -> Style {
-        if !self.colour {
-            return Style::default();
+    /// Outline of the selected agent card: bold bright green rounded box.
+    pub(super) fn selected_card(self) -> Style {
+        if self.colour {
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().add_modifier(Modifier::BOLD)
         }
-        Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
     }
 }
 
@@ -593,16 +596,20 @@ mod tests {
     }
 
     /// The index of the first agent-card line containing `sub`. Card lines start
-    /// with the agents pane border, two padding columns, then the selection bar
-    /// (`╭` selected), a group branch (`├`/`└`), or a blank margin — unlike the
-    /// chat and session panes whose text starts right after their border.
+    /// with the agents pane border, two padding columns, then the selected
+    /// card's outline (`╭`/`│` at its left edge), a tree rule (`┃`/`┣`/`┗`), or
+    /// a blank margin — unlike the chat and session panes whose text starts
+    /// right after their border.
     fn card_line_of(lines: &[String], sub: &str) -> Option<usize> {
         lines.iter().position(|l| {
             let mut it = l.chars();
             it.next() == Some('│')
                 && it.next() == Some(' ')
                 && it.next() == Some(' ')
-                && matches!(it.next(), Some('╭') | Some('├') | Some('└') | Some(' '))
+                && matches!(
+                it.next(),
+                Some('╭') | Some('│') | Some('┃') | Some('┣') | Some('┗') | Some(' ')
+            )
                 // Only the agents-pane segment of the line (the first 60
                 // cells at the 120-wide test size), not the chat/session
                 // text sharing the row.
@@ -628,17 +635,21 @@ mod tests {
     fn agent_avatars_sit_on_their_cards() {
         let mut app = board_app();
         let lines = render(&mut app, 120, 40);
-        for (dir, name) in [("mveek", "Review mveek"), ("jon", "Review jon"), ("lili", "Review lili")] {
+        for (dir, name) in [
+            ("mveek", "Review mveek"),
+            ("jon", "Review jon"),
+            ("lili", "Review lili"),
+        ] {
             let Some(row) = card_line_of(&lines, name) else {
                 panic!("{dir}: card line {name:?} not drawn");
             };
-            // Grouped cards are indented by 2 past the pane's 2-column padding,
-            // so the picture sits at col 6.
+            // Grouped cards are indented by 4 past the pane's 2-column padding,
+            // so the picture sits at col 8.
             assert!(
                 has_avatar(
                     app.placements(),
                     dir,
-                    6,
+                    8,
                     row as u16,
                     avatar::AVATAR_COLS as u16,
                     avatar::AVATAR_ROWS as u16
@@ -685,12 +696,26 @@ mod tests {
         let root = card_line_of(&lines, "Review main").expect("master card not drawn");
         let jon = card_line_of(&lines, "Review jon").expect("jon card not drawn");
         let lili = card_line_of(&lines, "Review lili").expect("lili card not drawn");
-        assert!(root < jon && jon < lili, "master must head its tree: {root} {jon} {lili}");
-        // Connectors sit after the border and the two padding columns.
-        let branch = |row: usize| lines[row].chars().nth(3);
-        assert_eq!(branch(root), Some(' '), "master card must not be indented");
-        assert_eq!(branch(jon), Some('├'));
-        assert_eq!(branch(lili), Some('└'));
+        assert!(
+            root < jon && jon < lili,
+            "master must head its tree: {root} {jon} {lili}"
+        );
+        // The tree rule sits after the border and the two padding columns.
+        let rule = |row: usize| lines[row].chars().nth(5);
+        // The root's avatar covers the rule's column on its own two rows; the
+        // rule shows from the row below it.
+        assert_eq!(
+            rule(root + 2),
+            Some('┃'),
+            "master's rule must run below its avatar"
+        );
+        assert_eq!(rule(jon), Some('┣'));
+        assert_eq!(rule(lili), Some('┗'));
+        assert_eq!(
+            rule(lili + 1),
+            Some(' '),
+            "rule runs past the last child's elbow"
+        );
     }
 
     #[test]
@@ -702,13 +727,18 @@ mod tests {
         let lines = render(&mut app, 120, 40);
         // Header for the shared /app/x parent (3 members).
         assert!(
-            lines.iter().any(|l| l.contains('x') && l.contains("/app/x") && l.contains("(3)")),
+            lines
+                .iter()
+                .any(|l| l.contains('x') && l.contains("/app/x") && l.contains("(3)")),
             "no group header: {:?}",
-            lines.iter().filter(|l| l.contains("/app/x (")).collect::<Vec<_>>()
+            lines
+                .iter()
+                .filter(|l| l.contains("/app/x ("))
+                .collect::<Vec<_>>()
         );
-        // Branch connectors on the grouped cards (├ non-last, └ last).
-        assert!(lines.iter().any(|l| l.contains('├')), "no ├ branch");
-        assert!(lines.iter().any(|l| l.contains('└')), "no └ branch");
+        // Branch connectors on the grouped cards (┣ non-last, ┗ last).
+        assert!(lines.iter().any(|l| l.contains('┣')), "no ┣ branch");
+        assert!(lines.iter().any(|l| l.contains('┗')), "no ┗ branch");
         // The ungrouped agent's card starts at the margin (no branch before
         // its name on its line).
         let solo_row = card_line_of(&lines, "Solo").unwrap();
@@ -731,7 +761,11 @@ mod tests {
             "no cwd under title: {:?}",
             lines[row + 1]
         );
-        assert!(lines[row].contains("[◆ WAITING]"), "badge not on name line: {:?}", lines[row]);
+        assert!(
+            lines[row].contains("[◆ WAITING]"),
+            "badge not on name line: {:?}",
+            lines[row]
+        );
         // Untitled session (name == dir): same full cwd under the dir name.
         app.agents[0].name = "mveek".into();
         let lines = render(&mut app, 120, 40);
@@ -747,7 +781,11 @@ mod tests {
     fn chat_avatar_sits_on_agent_bubble() {
         let mut app = board_app();
         app.agents[0].session.records = std::rc::Rc::new(vec![Record {
-            time: Some(Utc.with_ymd_and_hms(2026, 12, 23, 2, 0, 0).unwrap().fixed_offset()),
+            time: Some(
+                Utc.with_ymd_and_hms(2026, 12, 23, 2, 0, 0)
+                    .unwrap()
+                    .fixed_offset(),
+            ),
             role: "assistant".into(),
             text: "hello".into(),
         }]);
@@ -783,13 +821,20 @@ mod tests {
                     text::display_width(l)
                 );
             }
-            assert!(lines.iter().any(|l| l.contains("AGENTS [3]")), "width {w}: no top bar");
             assert!(
-                lines.iter().any(|l| l.contains("CONVERSATION: Review mveek")),
+                lines.iter().any(|l| l.contains("AGENTS [3]")),
+                "width {w}: no top bar"
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains("CONVERSATION: Review mveek")),
                 "width {w}: no chat header"
             );
             assert!(
-                lines.iter().any(|l| l.contains("Send message to active group...")),
+                lines
+                    .iter()
+                    .any(|l| l.contains("Send message to active group...")),
                 "width {w}: no input line"
             );
             assert!(
@@ -802,9 +847,18 @@ mod tests {
             );
             // The top bar is followed directly by the agents pane: no kanban lanes.
             for l in &lines {
-                assert!(!l.contains("Working (1)"), "width {w}: kanban lane still drawn: {l:?}");
-                assert!(!l.contains("Waiting (1)"), "width {w}: kanban lane still drawn: {l:?}");
-                assert!(!l.contains("Idle (1)"), "width {w}: kanban lane still drawn: {l:?}");
+                assert!(
+                    !l.contains("Working (1)"),
+                    "width {w}: kanban lane still drawn: {l:?}"
+                );
+                assert!(
+                    !l.contains("Waiting (1)"),
+                    "width {w}: kanban lane still drawn: {l:?}"
+                );
+                assert!(
+                    !l.contains("Idle (1)"),
+                    "width {w}: kanban lane still drawn: {l:?}"
+                );
             }
             assert!(
                 lines[1].starts_with("╭"),
@@ -828,28 +882,36 @@ mod tests {
     }
 
     #[test]
-    fn selected_agent_has_a_thick_left_bar_and_no_border() {
+    fn selected_agent_card_has_a_rounded_outline_and_others_do_not() {
         let mut app = board_app();
         let buf = render_buffer(&mut app, 120, 40);
-        // The fixture agents share the /app/x parent, so they are grouped:
-        // a header row at the pane's first inner row (screen row 3), then card
-        // 0 indented by 2 past the padding, with its selection bar at col 5 over
-        // the three content rows (5..=7).
-        assert_eq!(buf.cell((5, 4)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((5, 8)).unwrap().symbol(), " ");
-        for (row, want) in [(5u16, "╭"), (6, "█"), (7, "╰")] {
-            let cell = buf.cell((5, row)).unwrap();
-            assert_eq!(cell.symbol(), want, "row {row}");
-            assert_eq!(cell.style().fg, Some(Color::Green), "row {row}");
-            assert!(cell.style().add_modifier.contains(Modifier::BOLD), "row {row}");
-        }
-        // The next card, 5 rows down, has no mark at its bar column.
-        assert_eq!(buf.cell((5, 10)).unwrap().symbol(), " ");
-        assert_eq!(buf.cell((5, 14)).unwrap().symbol(), " ");
+        // The fixture agents share the /app/x parent, so they are grouped: card
+        // 0 (`mveek`) is selected; its box spans rows 4..=8 from col 7.
+        let top_left = buf.cell((7, 4)).unwrap();
+        assert_eq!(top_left.symbol(), "╭");
+        assert_eq!(top_left.style().fg, Some(Color::Green));
+        assert!(top_left.style().add_modifier.contains(Modifier::BOLD));
+        let top_right = (0u16..120).find(|&x| buf.cell((x, 4)).unwrap().symbol() == "╮");
+        assert!(
+            top_right.is_some(),
+            "no top-right corner on the selected card"
+        );
+        assert_eq!(buf.cell((7, 8)).unwrap().symbol(), "╰");
+        assert_eq!(buf.cell((7, 6)).unwrap().symbol(), "│");
+        assert_eq!(buf.cell((10, 4)).unwrap().symbol(), "─");
+        // The margin and the next card (5 rows down) carry no outline.
+        assert_ne!(buf.cell((3, 6)).unwrap().symbol(), "│");
+        assert_ne!(buf.cell((7, 10)).unwrap().symbol(), "╭");
         // Status icons ride in the badges.
         let lines = render(&mut app, 120, 40);
-        assert!(lines.iter().any(|l| l.contains("[● WORKING]")), "no working icon");
-        assert!(lines.iter().any(|l| l.contains("[◆ WAITING]")), "no waiting icon");
+        assert!(
+            lines.iter().any(|l| l.contains("[● WORKING]")),
+            "no working icon"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("[◆ WAITING]")),
+            "no waiting icon"
+        );
         assert!(lines.iter().any(|l| l.contains("[○ IDLE]")), "no idle icon");
     }
 
@@ -921,11 +983,17 @@ mod tests {
         app.agents[1].session.modified = Some(now - Duration::from_secs(400));
         app.agents[1].session.records = std::rc::Rc::new(vec![rec(450, "user")]);
         let lines = render(&mut app, 120, 40);
-        assert!(lines.iter().any(|l| l.contains("TIMELINE")), "no timeline title");
+        assert!(
+            lines.iter().any(|l| l.contains("TIMELINE")),
+            "no timeline title"
+        );
         assert!(lines.iter().any(|l| l.contains('┬')), "no axis ticks");
         // Lanes are rounded cards: corners, gridlines, and the model, the
         // newest record and the legend inside/next to the card.
-        assert!(lines.iter().any(|l| l.contains('◖') && l.contains('◗')), "no pill caps");
+        assert!(
+            lines.iter().any(|l| l.contains('◖') && l.contains('◗')),
+            "no pill caps"
+        );
         assert!(lines.iter().any(|l| l.contains('┆')), "no gridlines");
         assert!(
             lines.iter().any(|l| l.contains("claude-haiku-5-5")),
@@ -933,16 +1001,18 @@ mod tests {
         );
         assert!(lines.iter().any(|l| l.contains("mveek")), "no mveek lane");
         assert!(lines.iter().any(|l| l.contains("jon")), "no jon lane");
-        assert!(lines.iter().any(|l| l.contains("active share")), "no legend");
+        assert!(
+            lines.iter().any(|l| l.contains("active share")),
+            "no legend"
+        );
         // Pills are solid-filled in the agent's colour — but only up to
         // the last activity: nothing filled after the right cap.
         let buf = render_buffer(&mut app, 120, 40);
         let fill_c = view::sender_colour("mveek");
         assert!(
-            (0..40u16).any(|y| (0..120u16).any(|x| buf
-                .cell((x, y))
-                .map(|c| c.style().bg)
-                == Some(Some(Color::Indexed(fill_c))))),
+            (0..40u16).any(|y| (0..120u16)
+                .any(|x| buf.cell((x, y)).map(|c| c.style().bg)
+                    == Some(Some(Color::Indexed(fill_c))))),
             "no filled card cells"
         );
         let lane_row = lines
@@ -952,12 +1022,18 @@ mod tests {
         // The timeline sits right of the 60-column STATS pane, inside its
         // 4-column padding: the plot is 120 - 60 - 8 (padding) - 14 (gutter)
         // = 38 cells wide.
-        let xb = view::tl_pos(now - Duration::from_secs(60), now - Duration::from_secs(600), now, 38);
+        let xb = view::tl_pos(
+            now - Duration::from_secs(60),
+            now - Duration::from_secs(600),
+            now,
+            38,
+        );
         let cap_x = 60u16 + 4 + 14 + xb as u16; // stats pane + padding + gutter + plot
         assert_eq!(buf.cell((cap_x, lane_row)).unwrap().symbol(), "◗");
         assert!(
-            (cap_x + 1..119u16).all(|x| buf.cell((x, lane_row)).unwrap().style().bg
-                != Some(Color::Indexed(fill_c))),
+            (cap_x + 1..119u16).all(
+                |x| buf.cell((x, lane_row)).unwrap().style().bg != Some(Color::Indexed(fill_c))
+            ),
             "fill colour leaks past the pill end"
         );
         assert!(
@@ -982,7 +1058,10 @@ mod tests {
         let mut app = board_app();
         let buf = render_buffer(&mut app, 120, 40);
         assert!(!thumb_on(&buf, 59, 1, 38), "agents thumb without overflow");
-        assert!(!thumb_on(&buf, 119, 28, 38), "timeline thumb without overflow");
+        assert!(
+            !thumb_on(&buf, 119, 28, 38),
+            "timeline thumb without overflow"
+        );
 
         // Fifteen agents overflow the agents pane (visible cards < 15) and
         // the timeline (8 lanes shown at this height).
@@ -1048,13 +1127,20 @@ mod tests {
             .insert("claude-haiku-5-5".into(), 0);
         let lines = render(&mut app, 120, 40);
         assert!(lines.iter().any(|l| l.contains("STATS")), "no stats title");
-        assert!(lines.iter().any(|l| l.contains("total 400 tokens")), "no total row");
         assert!(
-            lines.iter().any(|l| l.contains("claude") && l.contains("75%")),
+            lines.iter().any(|l| l.contains("total 400 tokens")),
+            "no total row"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("claude") && l.contains("75%")),
             "no 75% claude row"
         );
         assert!(
-            lines.iter().any(|l| l.contains("qwen3.7") && l.contains("25%")),
+            lines
+                .iter()
+                .any(|l| l.contains("qwen3.7") && l.contains("25%")),
             "no 25% qwen row"
         );
         // The timeline next to it is borderless: its lane row does not start
@@ -1070,9 +1156,8 @@ mod tests {
     #[test]
     fn tab_cycles_pane_focus_and_keys_act_on_it() {
         let mut app = board_app();
-        let press = |app: &mut App, code: KeyCode| {
-            app.on_key(KeyEvent::new(code, KeyModifiers::NONE))
-        };
+        let press =
+            |app: &mut App, code: KeyCode| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
         assert_eq!(app.focus, Focus::Agents);
         // Tab cycles Agents -> Chat -> History -> Session -> Timeline -> Agents.
         for want in [
@@ -1166,8 +1251,16 @@ mod tests {
     fn chat_scroll_clamps_and_resets_on_selection_change() {
         let mut app = board_app();
         app.agents[0].session.records = std::rc::Rc::new(vec![
-            Record { time: None, role: "user".into(), text: "one".into() },
-            Record { time: None, role: "assistant".into(), text: "two".into() },
+            Record {
+                time: None,
+                role: "user".into(),
+                text: "one".into(),
+            },
+            Record {
+                time: None,
+                role: "assistant".into(),
+                text: "two".into(),
+            },
         ]);
         app.focus = Focus::Chat;
         app.scroll(5);
@@ -1192,7 +1285,11 @@ mod tests {
     fn bubble_emits_sender_colour_when_colour_is_on() {
         let app = board_app();
         let r = Record {
-            time: Some(Utc.with_ymd_and_hms(2026, 12, 23, 2, 0, 0).unwrap().fixed_offset()),
+            time: Some(
+                Utc.with_ymd_and_hms(2026, 12, 23, 2, 0, 0)
+                    .unwrap()
+                    .fixed_offset(),
+            ),
             role: "assistant".into(),
             text: "hello".into(),
         };

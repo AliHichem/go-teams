@@ -1,6 +1,6 @@
 //! Rendering. The board view: a top bar, the agents pane (each agent a
-//! selectable card, the selected one marked by a thick green bar on its
-//! left), the selected session's conversation as chat, and the selected
+//! selectable card, the selected one outlined by a rounded box), the
+//! selected session's conversation as chat, and the selected
 //! session's details, plus a full-width TIMELINE pane underneath with one
 //! lane per agent that has records. Under the conversation title, a dimmed list of the
 //! worktree's earlier sessions. Tab cycles keyboard focus between the panes
@@ -20,9 +20,7 @@ use ratatui::Frame;
 use super::avatar::{
     self, Placement, Slot, AVATAR_COLS, AVATAR_ROWS, MINI_AVATAR_COLS, MINI_AVATAR_ROWS,
 };
-use super::text::{
-    clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap,
-};
+use super::text::{clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap};
 use super::{
     App, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_HISTORY, HINTS_SESSION, HINTS_TIMELINE,
     HIST_VISIBLE, SESSION_W, STACK_BELOW,
@@ -129,7 +127,11 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     }
     timeline_pane(app, frame, stats_w, 1 + body_h, width - stats_w, tl_h);
     if let Some(err) = &app.err {
-        draw_line(frame, rect(0, 1 + body_h + tl_h, width, 1), err_line(app, err, width));
+        draw_line(
+            frame,
+            rect(0, 1 + body_h + tl_h, width, 1),
+            err_line(app, err, width),
+        );
     }
     let hints = match app.focus {
         Focus::Chat => HINTS_CHAT,
@@ -167,7 +169,14 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
         let chat_h = h - agents_h - sess_h;
         imgs.extend(agent_pane(app, frame, 0, top, width, agents_h));
         let chat_slots = chat_pane(app, frame, 0, top + agents_h, width, chat_h);
-        imgs.extend(avatar::place(&chat_slots, 0, top + agents_h, width, chat_h, &app.pics));
+        imgs.extend(avatar::place(
+            &chat_slots,
+            0,
+            top + agents_h,
+            width,
+            chat_h,
+            &app.pics,
+        ));
         draw_pane(
             frame,
             0,
@@ -194,7 +203,14 @@ fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
     let mid_w = width - agent_w - right_w;
     imgs.extend(agent_pane(app, frame, 0, top, agent_w, agents_h));
     let chat_slots = chat_pane(app, frame, agent_w, top, mid_w, h);
-    imgs.extend(avatar::place(&chat_slots, agent_w, top, mid_w, h, &app.pics));
+    imgs.extend(avatar::place(
+        &chat_slots,
+        agent_w,
+        top,
+        mid_w,
+        h,
+        &app.pics,
+    ));
     draw_pane(
         frame,
         agent_w + mid_w,
@@ -264,9 +280,9 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
 
 /// One card per session inside the agents pane's inner area: avatar and
 /// name (state badge at the right of the name line), cwd, and the newest
-/// message. No card is bordered; the selected card alone carries a short
-/// thick green bar on its left, spanning its content rows. Agents sharing
-/// a worktree parent directory (at least two, parent at least two levels
+/// message. No card is bordered except the selected one, which is outlined
+/// in a rounded box. Agents sharing a
+/// worktree parent directory (at least two, parent at least two levels
 /// deep) are grouped under a header naming that parent, their cards
 /// indented with tree-branch connectors. An agent in a running master
 /// checkout is the root of the tree for its linked worktrees: its card
@@ -290,8 +306,16 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
     }
     #[derive(Clone)]
     enum Item {
-        Header { path: String, count: usize },
-        Card { idx: usize, grouped: bool, last_in_group: bool },
+        Header {
+            path: String,
+            count: usize,
+        },
+        Card {
+            idx: usize,
+            grouped: bool,
+            last_in_group: bool,
+            tree_root: bool,
+        },
     }
     impl Item {
         fn height(&self) -> i32 {
@@ -320,9 +344,8 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
         .filter(|ag| ag.is_master())
         .filter_map(|ag| ag.master())
         .collect();
-    let under_master = |ag: &Agent| {
-        !ag.is_master() && ag.master().is_some_and(|m| masters.contains(m))
-    };
+    let under_master =
+        |ag: &Agent| !ag.is_master() && ag.master().is_some_and(|m| masters.contains(m));
     let mut counts: std::collections::HashMap<String, usize> = Default::default();
     for ag in app.agents.iter().filter(|ag| !under_master(ag)) {
         if let Some(p) = parent_of(&ag.cwd) {
@@ -362,12 +385,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     idx,
                     grouped: false,
                     last_in_group: false,
+                    tree_root: true,
                 });
                 for (k, &kid) in kids.iter().enumerate() {
                     seq.push(Item::Card {
                         idx: kid,
                         grouped: true,
                         last_in_group: k + 1 == kids.len(),
+                        tree_root: false,
                     });
                 }
                 continue;
@@ -385,12 +410,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     idx,
                     grouped: true,
                     last_in_group: last_of[&p] == idx,
+                    tree_root: false,
                 });
             }
             None => seq.push(Item::Card {
                 idx,
                 grouped: false,
                 last_in_group: false,
+                tree_root: false,
             }),
         }
     }
@@ -441,11 +468,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 idx,
                 grouped,
                 last_in_group,
+                tree_root,
             } => {
                 visible_cards += 1;
                 let ag = &app.agents[*idx];
                 let selected = *idx == app.sel;
-                let indent = if *grouped { 2 } else { 0 };
+                // Children sit 4 columns in: the tree rule is at +2 (under the
+                // root avatar's centre), its ┣━ stub at +2..+3, then a gap.
+                let indent = if *grouped { 4 } else { 0 };
                 let card = rect(
                     area.x as i32 + indent,
                     y,
@@ -458,47 +488,30 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     (card.width as i32 - 2).max(0),
                     CARD_H - 2,
                 );
-                if *grouped {
-                    // Tree branch in the margin: a vertical rule through
-                    // the card, ├─ (or └─ for the group's last card) on
-                    // the name row.
-                    for row in card.y as i32..card.y as i32 + CARD_H {
-                        let name_row = row == inner.y as i32;
-                        let sym = if name_row {
-                            if *last_in_group { "└" } else { "├" }
-                        } else {
-                            "│"
-                        };
-                        if let Some(cell) = frame.buffer_mut().cell_mut((area.x, row as u16)) {
-                            cell.set_symbol(sym);
-                            cell.set_style(app.styles.dim());
+                if selected && card.width >= 2 {
+                    // The selection mark: a rounded box around the whole card,
+                    // drawn before the content. The content sits inside the box,
+                    // so it never overwrites the outline.
+                    let style = app.styles.selected_card();
+                    let (x0, x1) = (card.x, card.x + card.width - 1);
+                    let (y0, y1) = (card.y, card.y + CARD_H as u16 - 1);
+                    let mut put = |x: u16, y: u16, glyph: &str| {
+                        if let Some(cell) = frame.buffer_mut().cell_mut((x, y)) {
+                            cell.set_symbol(glyph);
+                            cell.set_style(style);
                         }
-                        if name_row {
-                            if let Some(cell) =
-                                frame.buffer_mut().cell_mut((area.x + 1, row as u16))
-                            {
-                                cell.set_symbol("─");
-                                cell.set_style(app.styles.dim());
-                            }
-                        }
+                    };
+                    put(x0, y0, "╭");
+                    put(x1, y0, "╮");
+                    put(x0, y1, "╰");
+                    put(x1, y1, "╯");
+                    for x in x0 + 1..x1 {
+                        put(x, y0, "─");
+                        put(x, y1, "─");
                     }
-                }
-                if selected {
-                    // The selection mark: a thick bar on the left, only as
-                    // tall as the card's content rows, capped rounded.
-                    let last_row = inner.y + inner.height - 1;
-                    for row in inner.y..inner.y + inner.height {
-                        let symbol = if row == inner.y {
-                            "╭"
-                        } else if row == last_row {
-                            "╰"
-                        } else {
-                            "█"
-                        };
-                        if let Some(cell) = frame.buffer_mut().cell_mut((card.x, row)) {
-                            cell.set_symbol(symbol);
-                            cell.set_style(app.styles.selection_bar());
-                        }
+                    for y in y0 + 1..y1 {
+                        put(x0, y, "│");
+                        put(x1, y, "│");
                     }
                 }
                 if inner.width > 0 {
@@ -538,6 +551,48 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                         card.height as i32,
                         &app.pics,
                     ));
+                }
+                if *grouped || *tree_root {
+                    // Heavy tree rule at the root avatar's centre column. Drawn
+                    // after the card text, whose padding covers that column on
+                    // the root's rows. The root's rule starts on its avatar's
+                    // top row and runs down through its group. A child's ┣━
+                    // (┗━ for the group's last card) sits on its name row; the
+                    // last child's rule ends there.
+                    let first = if *tree_root {
+                        inner.y as i32
+                    } else {
+                        card.y as i32
+                    };
+                    let last = if *last_in_group {
+                        inner.y as i32
+                    } else {
+                        card.y as i32 + CARD_H - 1
+                    };
+                    for row in first..=last {
+                        let name_row = *grouped && row == inner.y as i32;
+                        let sym = if name_row {
+                            if *last_in_group {
+                                "┗"
+                            } else {
+                                "┣"
+                            }
+                        } else {
+                            "┃"
+                        };
+                        if let Some(cell) = frame.buffer_mut().cell_mut((area.x + 2, row as u16)) {
+                            cell.set_symbol(sym);
+                            cell.set_style(app.styles.dim());
+                        }
+                        if name_row {
+                            if let Some(cell) =
+                                frame.buffer_mut().cell_mut((area.x + 3, row as u16))
+                            {
+                                cell.set_symbol("━");
+                                cell.set_style(app.styles.dim());
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -612,7 +667,10 @@ fn tl_range(app: &App) -> Option<(SystemTime, SystemTime)> {
     let (t0, t1) = (t0?, t1?);
     let now = SystemTime::now();
     let t1 = t1.max(now);
-    let t1 = if t1.duration_since(t0).is_ok_and(|d| d < Duration::from_secs(60)) {
+    let t1 = if t1
+        .duration_since(t0)
+        .is_ok_and(|d| d < Duration::from_secs(60))
+    {
         t0 + Duration::from_secs(60)
     } else {
         t1
@@ -626,7 +684,10 @@ pub(super) fn tl_pos(t: SystemTime, t0: SystemTime, t1: SystemTime, w: i32) -> i
         return 0;
     }
     let span = t1.duration_since(t0).unwrap_or_default().as_millis() as i128;
-    let rel = t.duration_since(t0).map(|d| d.as_millis() as i128).unwrap_or(0);
+    let rel = t
+        .duration_since(t0)
+        .map(|d| d.as_millis() as i128)
+        .unwrap_or(0);
     ((rel * (w as i128 - 1)) / span).clamp(0, w as i128 - 1) as i32
 }
 
@@ -826,7 +887,10 @@ fn timeline_lanes(
     let visible = (TL_MAX_LANES as usize).min(shown.len()).min(lane_room);
     if shown.is_empty() || plot_w <= 0 {
         return (
-            vec![Line::from(Span::styled("no sessions yet", app.styles.dim()))],
+            vec![Line::from(Span::styled(
+                "no sessions yet",
+                app.styles.dim(),
+            ))],
             0,
             0,
         );
@@ -936,7 +1000,11 @@ fn timeline_lanes(
         for (i, ch) in clip(&model, room).chars().enumerate() {
             under[(xa as usize) + i] = (ch, app.styles.bold());
         }
-        rows.push(cells_to_line(" ".repeat(TL_GUTTER as usize), label_style, under));
+        rows.push(cells_to_line(
+            " ".repeat(TL_GUTTER as usize),
+            label_style,
+            under,
+        ));
     }
     (rows, start, visible)
 }
@@ -1079,11 +1147,7 @@ fn chat_header(app: &App) -> Line<'static> {
 /// of their senders. The newest `chat_back` messages are left out. Also
 /// returns the first shown record index, how many are shown, and the total
 /// record count, for the pane's scrollbar.
-fn chat_rows(
-    app: &App,
-    w: i32,
-    room: i32,
-) -> (Vec<Line<'static>>, Vec<Slot>, usize, usize, usize) {
+fn chat_rows(app: &App, w: i32, room: i32) -> (Vec<Line<'static>>, Vec<Slot>, usize, usize, usize) {
     let room = room.max(0) as usize;
     if app.agents.is_empty() {
         return (vec![Line::raw("no sessions yet")], Vec::new(), 0, 0, 0);
