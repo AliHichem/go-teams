@@ -788,6 +788,7 @@ mod tests {
         // Give jon a short mid-axis card so gridlines show in his idle track.
         app.agents[1].session.started = Some(dt(now - Duration::from_secs(500)));
         app.agents[1].session.modified = Some(now - Duration::from_secs(400));
+        app.agents[1].session.records = std::rc::Rc::new(vec![rec(450, "user")]);
         let lines = render(&mut app, 120, 40);
         assert!(lines.iter().any(|l| l.contains("TIMELINE")), "no timeline title");
         assert!(lines.iter().any(|l| l.contains('┬')), "no axis ticks");
@@ -817,11 +818,11 @@ mod tests {
             .iter()
             .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        // The timeline sits right of the 30-column STATS pane, inside its
-        // 2-column padding: the plot is 120 - 30 - 4 (padding) - 14 (gutter)
-        // = 72 cells wide.
-        let xb = view::tl_pos(now - Duration::from_secs(60), now - Duration::from_secs(600), now, 72);
-        let cap_x = 30u16 + 2 + 14 + xb as u16; // stats pane + padding + gutter + plot
+        // The timeline sits right of the 60-column STATS pane, inside its
+        // 4-column padding: the plot is 120 - 60 - 8 (padding) - 14 (gutter)
+        // = 38 cells wide.
+        let xb = view::tl_pos(now - Duration::from_secs(60), now - Duration::from_secs(600), now, 38);
+        let cap_x = 60u16 + 4 + 14 + xb as u16; // stats pane + padding + gutter + plot
         assert_eq!(buf.cell((cap_x, lane_row)).unwrap().symbol(), "◗");
         assert!(
             (cap_x + 1..119u16).all(|x| buf.cell((x, lane_row)).unwrap().style().bg
@@ -853,15 +854,21 @@ mod tests {
         assert!(!thumb_on(&buf, 119, 28, 38), "timeline thumb without overflow");
 
         // Fifteen agents overflow the agents pane (visible cards < 15) and
-        // the timeline (10 lanes shown at this height).
+        // the timeline (9 lanes shown at this height).
         for i in 0..12 {
-            app.agents.push(agent(
+            let mut ag = agent(
                 &format!("Extra {i}"),
                 &format!("sx{i}"),
                 10 + i,
                 &format!("/app/x/extra{i}"),
                 State::Idle,
-            ));
+            );
+            ag.session.records = std::rc::Rc::new(vec![Record {
+                time: None,
+                role: "user".into(),
+                text: "x".into(),
+            }]);
+            app.agents.push(ag);
         }
         let buf = render_buffer(&mut app, 120, 40);
         assert!(thumb_on(&buf, 59, 1, 30), "no agents thumb on overflow");
@@ -895,6 +902,11 @@ mod tests {
             .session
             .model_tokens
             .insert("claude-haiku-5-5".into(), 300);
+        app.agents[0].session.records = std::rc::Rc::new(vec![Record {
+            time: Some(Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap())),
+            role: "user".into(),
+            text: "x".into(),
+        }]);
         app.agents[1]
             .session
             .model_tokens
@@ -915,13 +927,13 @@ mod tests {
             "no 25% qwen row"
         );
         // The timeline next to it is borderless: its lane row does not start
-        // with a border glyph at the pane's left edge (col 30).
+        // with a border glyph at the pane's left edge (col 60).
         let buf = render_buffer(&mut app, 120, 40);
         let lane_row = lines
             .iter()
-            .position(|l| l.contains("mveek") && l.contains("no times"))
+            .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        assert_ne!(buf.cell((30, lane_row)).unwrap().symbol(), "│");
+        assert_ne!(buf.cell((60, lane_row)).unwrap().symbol(), "│");
     }
 
     #[test]
