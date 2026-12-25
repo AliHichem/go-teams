@@ -1,7 +1,9 @@
 //! Folds the live omp processes into the agents the TUI shows.
 
+use std::path::Path;
 use std::time::SystemTime;
 
+use crate::checkout::{self, Checkout};
 use crate::feed::LiveSession;
 use crate::sessions::Session;
 use crate::status::{self, State};
@@ -21,12 +23,25 @@ pub struct Agent {
     pub state: State,
     /// Transcript the conversation comes from; default when the process has none.
     pub session: Session,
+    /// Git checkout the cwd is in; None outside git.
+    pub checkout: Option<Checkout>,
 }
 
 impl Agent {
     /// Base of the agent's working directory. Avatars are keyed by it.
     pub fn dir(&self) -> &str {
         crate::discover::base(&self.cwd)
+    }
+
+    /// Whether the cwd is in the master checkout (not a linked worktree).
+    pub fn is_master(&self) -> bool {
+        self.checkout.as_ref().is_some_and(Checkout::is_master)
+    }
+
+    /// Root of the master checkout this agent's worktree belongs to; the
+    /// agent's own root when it is in the master. None outside git.
+    pub fn master(&self) -> Option<&str> {
+        self.checkout.as_ref().map(|c| c.main.as_str())
     }
 }
 
@@ -54,6 +69,7 @@ pub fn fold(live: &[LiveSession], now: SystemTime) -> Vec<Agent> {
                 model: s.model.clone(),
                 state: status::classify(&s.last, s.modified, now),
                 session: s.clone(),
+                checkout: checkout::of(Path::new(&ls.process.cwd)),
             }
         })
         .collect()
