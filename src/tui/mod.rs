@@ -26,7 +26,7 @@ use ratatui::Frame;
 
 use crate::feed::Feed;
 use crate::model::{self, Agent};
-use crate::sessions::{self, Earlier, Session};
+use crate::sessions::{self, Earlier, Record, Session};
 use avatar::{Avatar, Placement};
 
 /// Time between feed polls.
@@ -39,8 +39,8 @@ const AGENTS_W: i32 = 72;
 const SESSION_W: i32 = 36;
 /// Earlier sessions shown under the conversation title; the rest scroll.
 const HIST_VISIBLE: usize = 5;
-const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [q] Quit";
-const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Pane  [c/esc] Agents  [q] Quit";
+const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [t] Tools  [q] Quit";
+const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Pane  [c/esc] Agents  [t] Tools  [q] Quit";
 const HINTS_HISTORY: &str = "[^/v] Scroll list  [{ }] Select  [Tab] Switch Pane  [esc] Agents  [q] Quit";
 const HINTS_SESSION: &str = "[^/v] Scroll  [Tab] Switch Pane  [esc] Agents  [q] Quit";
 const HINTS_TIMELINE: &str = "[^/v] Navigate  [Tab] Switch Pane  [q] Quit";
@@ -240,6 +240,8 @@ pub struct App {
     viewed: Option<Session>,
     /// Display label per earlier transcript path, read once per path.
     labels: HashMap<String, String>,
+    /// Whether the chat shows tool results (toggled by `t`).
+    show_tools: bool,
     /// Generated pictures, cached by dir name; grows as new agents appear.
     pics: Vec<Avatar>,
     id_base: u32,
@@ -267,6 +269,7 @@ impl App {
             hist_sel: None,
             viewed: None,
             labels: HashMap::new(),
+            show_tools: false,
             pics: Vec::new(),
             id_base: avatar::id_base(),
             kitty: kitty::use_kitty(),
@@ -350,6 +353,7 @@ impl App {
                 };
             }
             KeyCode::Esc if plain => self.focus = Focus::Agents,
+            KeyCode::Char('t') if plain => self.show_tools = !self.show_tools,
             KeyCode::Up if plain => self.up_or_scroll(),
             KeyCode::Char('k') if plain => self.up_or_scroll(),
             KeyCode::Down if plain => self.down_or_scroll(),
@@ -475,18 +479,26 @@ impl App {
         }
     }
 
+    /// Whether the chat leaves `r` out: tool results while tools are hidden.
+    pub(super) fn hides_in_chat(&self, r: &Record) -> bool {
+        !self.show_tools && r.role == "toolResult"
+    }
+
     /// Moves the chat back (dir > 0, older messages) or forward (dir < 0)
-    /// within the selected session's messages.
+    /// within the selected session's messages. Hidden messages are stepped
+    /// over, so each press moves the chat by a shown message.
     fn scroll(&mut self, dir: isize) {
         if self.agents.is_empty() {
             return;
         }
-        let last = self.agents[self.sel]
-            .session
-            .records
-            .len()
-            .saturating_sub(1);
-        self.chat_back = clamp(self.chat_back as isize + dir, last + 1);
+        let recs = &self.agents[self.sel].session.records;
+        let last = recs.len() as isize - 1;
+        // chat_back k makes recs[last - k] the newest message in view.
+        let mut back = self.chat_back as isize + dir;
+        while (0..=last).contains(&back) && self.hides_in_chat(&recs[(last - back) as usize]) {
+            back += dir;
+        }
+        self.chat_back = clamp(back, recs.len());
     }
 
     /// Shifts the selection by one agent (vertical keys, or horizontal keys
@@ -842,6 +854,49 @@ mod tests {
     }
 
     #[test]
+    fn t_toggles_tool_results_in_chat() {
+        let mut app = board_app();
+        let fixed = chrono::FixedOffset::east_opt(0).unwrap();
+        let rec = |role: &str, text: &str| Record {
+            time: Some(Utc::now().with_timezone(&fixed)),
+            role: role.into(),
+            text: text.into(),
+        };
+        app.agents[0].session.records = std::rc::Rc::new(vec![
+            rec("user", "ask"),
+            rec("toolResult", "TOOLOUT"),
+            rec("assistant", "done"),
+        ]);
+        let hidden = render(&mut app, 120, 40);
+        assert!(!hidden.iter().any(|l| l.contains("TOOLOUT")), "tool result shown while hidden");
+        app.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
+        let shown = render(&mut app, 120, 40);
+        assert!(shown.iter().any(|l| l.contains("TOOLOUT")), "tool result hidden after t");
+    }
+
+    #[test]
+    fn scroll_steps_past_hidden_tool_results() {
+        let mut app = board_app();
+        let fixed = chrono::FixedOffset::east_opt(0).unwrap();
+        let rec = |role: &str| Record {
+            time: Some(Utc::now().with_timezone(&fixed)),
+            role: role.into(),
+            text: "x".into(),
+        };
+        app.agents[0].session.records = std::rc::Rc::new(vec![
+            rec("user"),
+            rec("toolResult"),
+            rec("assistant"),
+        ]);
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        // Up with tools hidden skips the tool result between the two messages.
+        app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(app.chat_back, 2, "up did not skip the hidden tool result");
+        app.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(app.chat_back, 0, "down did not skip the hidden tool result");
+    }
+
+    #[test]
     fn timeline_pane_draws_axis_and_lanes() {
         use std::time::{Duration, SystemTime};
         let mut app = board_app();
@@ -864,6 +919,7 @@ mod tests {
         // Give jon a short mid-axis card so gridlines show in his idle track.
         app.agents[1].session.started = Some(dt(now - Duration::from_secs(500)));
         app.agents[1].session.modified = Some(now - Duration::from_secs(400));
+        app.agents[1].session.records = std::rc::Rc::new(vec![rec(450, "user")]);
         let lines = render(&mut app, 120, 40);
         assert!(lines.iter().any(|l| l.contains("TIMELINE")), "no timeline title");
         assert!(lines.iter().any(|l| l.contains('┬')), "no axis ticks");
@@ -893,11 +949,11 @@ mod tests {
             .iter()
             .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        // The timeline sits right of the 30-column STATS pane, inside its
-        // 2-column padding: the plot is 120 - 30 - 4 (padding) - 14 (gutter)
-        // = 72 cells wide.
-        let xb = view::tl_pos(now - Duration::from_secs(60), now - Duration::from_secs(600), now, 72);
-        let cap_x = 30u16 + 2 + 14 + xb as u16; // stats pane + padding + gutter + plot
+        // The timeline sits right of the 60-column STATS pane, inside its
+        // 4-column padding: the plot is 120 - 60 - 8 (padding) - 14 (gutter)
+        // = 38 cells wide.
+        let xb = view::tl_pos(now - Duration::from_secs(60), now - Duration::from_secs(600), now, 38);
+        let cap_x = 60u16 + 4 + 14 + xb as u16; // stats pane + padding + gutter + plot
         assert_eq!(buf.cell((cap_x, lane_row)).unwrap().symbol(), "◗");
         assert!(
             (cap_x + 1..119u16).all(|x| buf.cell((x, lane_row)).unwrap().style().bg
@@ -929,15 +985,21 @@ mod tests {
         assert!(!thumb_on(&buf, 119, 28, 38), "timeline thumb without overflow");
 
         // Fifteen agents overflow the agents pane (visible cards < 15) and
-        // the timeline (10 lanes shown at this height).
+        // the timeline (8 lanes shown at this height).
         for i in 0..12 {
-            app.agents.push(agent(
+            let mut ag = agent(
                 &format!("Extra {i}"),
                 &format!("sx{i}"),
                 10 + i,
                 &format!("/app/x/extra{i}"),
                 State::Idle,
-            ));
+            );
+            ag.session.records = std::rc::Rc::new(vec![Record {
+                time: None,
+                role: "user".into(),
+                text: "x".into(),
+            }]);
+            app.agents.push(ag);
         }
         let buf = render_buffer(&mut app, 120, 40);
         assert!(thumb_on(&buf, 59, 1, 30), "no agents thumb on overflow");
@@ -971,6 +1033,11 @@ mod tests {
             .session
             .model_tokens
             .insert("claude-haiku-5-5".into(), 300);
+        app.agents[0].session.records = std::rc::Rc::new(vec![Record {
+            time: Some(Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap())),
+            role: "user".into(),
+            text: "x".into(),
+        }]);
         app.agents[1]
             .session
             .model_tokens
@@ -991,13 +1058,13 @@ mod tests {
             "no 25% qwen row"
         );
         // The timeline next to it is borderless: its lane row does not start
-        // with a border glyph at the pane's left edge (col 30).
+        // with a border glyph at the pane's left edge (col 60).
         let buf = render_buffer(&mut app, 120, 40);
         let lane_row = lines
             .iter()
-            .position(|l| l.contains("mveek") && l.contains("no times"))
+            .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        assert_ne!(buf.cell((30, lane_row)).unwrap().symbol(), "│");
+        assert_ne!(buf.cell((60, lane_row)).unwrap().symbol(), "│");
     }
 
     #[test]

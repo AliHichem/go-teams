@@ -2,7 +2,7 @@
 //! selectable card, the selected one marked by a thick green bar on its
 //! left), the selected session's conversation as chat, and the selected
 //! session's details, plus a full-width TIMELINE pane underneath with one
-//! lane per agent. Under the conversation title, a dimmed list of the
+//! lane per agent that has records. Under the conversation title, a dimmed list of the
 //! worktree's earlier sessions. Tab cycles keyboard focus between the panes
 //! (the history list is one of them); the focused pane's border is highlighted.
 
@@ -115,7 +115,11 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     let placements = body(app, frame, 1, body_h);
     // Bottom row: the STATS pane on the left, the borderless timeline
     // filling the rest. On narrow terminals the stats pane gives way.
-    let stats_w = if width >= 64 {
+    // Wide: the stats pane is as wide as the agents pane. Narrow: a quarter
+    // of the width, and none under 64 columns.
+    let stats_w = if width >= STACK_BELOW {
+        agents_pane(app, width, body_h).0
+    } else if width >= 64 {
         (width / 4).clamp(24, 36)
     } else {
         0
@@ -547,12 +551,27 @@ const TL_GUTTER: i32 = 14;
 /// Most lanes the timeline shows at once; the rest window around the
 /// selection like the agent cards.
 const TL_MAX_LANES: i32 = 12;
+/// Timeline padding inside its box, columns on each side. Wider than the
+/// bordered panes' so the lanes stay clear of the neighbouring pane.
+const TL_PAD_X: u16 = 4;
+/// Timeline padding inside its box, rows at the top and bottom.
+const TL_PAD_Y: u16 = 2;
+
+/// The agents the timeline shows, with their indices: those with at least
+/// one record.
+fn timeline_agents(app: &App) -> impl Iterator<Item = (usize, &Agent)> {
+    app.agents
+        .iter()
+        .enumerate()
+        .filter(|(_, ag)| !ag.session.records.is_empty())
+}
 
 /// Height of the timeline pane: two rows per lane (pill plus model name
-/// underneath), the axis and legend, and the padding rows above and below,
-/// up to three fifths of the screen.
+/// underneath), the axis, a spacer and the legend, and the padding rows
+/// above and below, up to three fifths of the screen.
 fn timeline_height(app: &App, frame_h: i32) -> i32 {
-    let want = (app.agents.len() as i32).min(TL_MAX_LANES) * 2 + 2 + 2 * PANE_PAD_Y as i32;
+    let lanes = timeline_agents(app).count() as i32;
+    let want = lanes.min(TL_MAX_LANES) * 2 + 3 + 2 * TL_PAD_Y as i32;
     want.min((frame_h * 3 / 5).max(3))
 }
 
@@ -577,7 +596,7 @@ fn tl_range(app: &App) -> Option<(SystemTime, SystemTime)> {
         t0 = Some(t0.map_or(t, |v| v.min(t)));
         t1 = Some(t1.map_or(t, |v| v.max(t)));
     };
-    for ag in &app.agents {
+    for (_, ag) in timeline_agents(app) {
         if let Some(s) = ag.session.started {
             eat(s.into());
         }
@@ -719,7 +738,7 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
     if area.is_empty() {
         return;
     }
-    let inner = area.inner(Margin::new(PANE_PAD_X, PANE_PAD_Y));
+    let inner = area.inner(Margin::new(TL_PAD_X, TL_PAD_Y));
     let plot_w = (inner.width as i32 - TL_GUTTER).max(0);
     let range = tl_range(app);
     let mut rows: Vec<Line<'static>> = Vec::new();
@@ -760,16 +779,18 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         ),
         Span::styled(axis_text, app.styles.dim()),
     ]));
-    // Rows left under the axis: each lane is two rows (pill, model name),
+    // A spacer row sits under the axis, as lanes are spaced under the pill.
+    rows.push(Line::default());
+    // Rows left under the spacer: each lane is two rows (pill, model name),
     // and the last row is the legend.
-    let lane_room = ((inner.height as i32 - 2).max(0) / 2) as usize;
+    let lane_room = ((inner.height as i32 - 3).max(0) / 2) as usize;
     let (lanes, lane_start, lane_visible) = timeline_lanes(app, plot_w, range, lane_room);
     for line in lanes {
         rows.push(line);
     }
     rows.push(Line::from(Span::styled(
         clip(
-            "● user  ◆ assistant  ▲ toolResult  (pill = used time, % = active share of start..now)",
+            "● user  ◆ assistant  ▲ toolResult  % = active share",
             inner.width as i32,
         ),
         app.styles.dim(),
@@ -782,7 +803,7 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         area.y as i32,
         area.height as i32,
         Focus::Timeline,
-        app.agents.len(),
+        timeline_agents(app).count(),
         lane_visible,
         lane_start,
     );
@@ -801,23 +822,25 @@ fn timeline_lanes(
     range: Option<(SystemTime, SystemTime)>,
     lane_room: usize,
 ) -> (Vec<Line<'static>>, usize, usize) {
-    let visible = (TL_MAX_LANES as usize).min(app.agents.len()).min(lane_room);
-    if app.agents.is_empty() || plot_w <= 0 {
+    let shown: Vec<(usize, &Agent)> = timeline_agents(app).collect();
+    let visible = (TL_MAX_LANES as usize).min(shown.len()).min(lane_room);
+    if shown.is_empty() || plot_w <= 0 {
         return (
             vec![Line::from(Span::styled("no sessions yet", app.styles.dim()))],
             0,
             0,
         );
     }
-    let start = if app.sel >= visible && visible > 0 {
-        app.sel - visible + 1
+    // Window around the selection; an unshown selection keeps the top.
+    let sel_pos = shown.iter().position(|(i, _)| *i == app.sel).unwrap_or(0);
+    let start = if sel_pos >= visible && visible > 0 {
+        sel_pos - visible + 1
     } else {
         0
     };
-    let end = (start + visible).min(app.agents.len());
+    let end = (start + visible).min(shown.len());
     let mut rows = Vec::new();
-    for i in start..end {
-        let ag = &app.agents[i];
+    for &(i, ag) in &shown[start..end] {
         let dir = ag.dir();
         let label = clip(dir, TL_GUTTER - 1);
         let label = format!("{label:<width$}", width = TL_GUTTER as usize);
@@ -1083,6 +1106,9 @@ fn chat_rows(
     let mut first_shown = 0usize;
     for i in (0..end).rev() {
         let r = &recs[i];
+        if app.hides_in_chat(r) {
+            continue;
+        }
         let (_, own) = sender_of(&ag.name, r);
         let pic = own && has_pic;
         let lines = bubble_lines(app, &ag.name, r, w, bw, pic);
