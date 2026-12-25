@@ -6,6 +6,7 @@ ENTRY | src/main.rs (flags, -print snapshot, launch tui::run)
 BUILD | justfile (build, run, check, rebase, integrate -> target/release/go-teams) ; scripts/git/integrate-worktrees.sh (worktree merge + rebase)
 SKILLS | .agent/skills/ (discovered via .omp/skills symlink) ; integrate/SKILL.md (master-only worktree integration)
 DISCOVERY | src/discover.rs (process scan, terminal map, --restore argv fallback) ; polling in src/feed.rs
+CHECKOUT | src/checkout.rs (git checkout of an agent's cwd: master vs linked worktree, read from .git)
 SOURCES | .agent/context/SOURCES.md (process scan, transcripts, peers registry, dead ends) ; only when editing src/discover.rs, src/feed.rs, src/sessions.rs or peers code
 MIGRATION | .agent/context/MIGRATION-PEERS.md (decisions, steps) ; only when replacing the process scan with the peers registry
 MODEL | src/model.rs (fold: agent keys, names)

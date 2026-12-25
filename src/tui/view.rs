@@ -250,7 +250,10 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
 /// thick green bar on its left, spanning its content rows. Agents sharing
 /// a worktree parent directory (at least two, parent at least two levels
 /// deep) are grouped under a header naming that parent, their cards
-/// indented with tree-branch connectors. Items are windowed whole so the
+/// indented with tree-branch connectors. An agent in a running master
+/// checkout is the root of the tree for its linked worktrees: its card
+/// comes first, unindented, and those worktrees' cards follow indented
+/// with connectors, with no parent header. Items are windowed whole so the
 /// selected card stays visible. Returns the placements plus the card
 /// window's start index and visible card count, for the scrollbar.
 fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usize, usize) {
@@ -291,10 +294,31 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
             None
         }
     };
+    // Worktrees whose master is running are placed under that master's card
+    // below, so they are left out of the parent-directory groups.
+    let masters: std::collections::HashSet<&str> = app
+        .agents
+        .iter()
+        .filter(|ag| ag.is_master())
+        .filter_map(|ag| ag.master())
+        .collect();
+    let under_master = |ag: &Agent| {
+        !ag.is_master() && ag.master().is_some_and(|m| masters.contains(m))
+    };
     let mut counts: std::collections::HashMap<String, usize> = Default::default();
-    for ag in &app.agents {
+    for ag in app.agents.iter().filter(|ag| !under_master(ag)) {
         if let Some(p) = parent_of(&ag.cwd) {
             *counts.entry(p).or_default() += 1;
+        }
+    }
+    // Index of the last agent of each group, which gets the └ connector.
+    let mut last_of: std::collections::HashMap<String, usize> = Default::default();
+    for (idx, ag) in app.agents.iter().enumerate() {
+        if under_master(ag) {
+            continue;
+        }
+        if let Some(p) = parent_of(&ag.cwd).filter(|p| counts.get(p).copied().unwrap_or(0) >= 2) {
+            last_of.insert(p, idx);
         }
     }
     let grouped_parent = |cwd: &str| -> Option<String> {
@@ -304,6 +328,33 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
     let mut seq: Vec<Item> = Vec::new();
     let mut seen: std::collections::HashSet<String> = Default::default();
     for (idx, ag) in app.agents.iter().enumerate() {
+        if under_master(ag) {
+            continue;
+        }
+        if ag.is_master() {
+            let kids: Vec<usize> = app
+                .agents
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| !o.is_master() && o.master() == ag.master())
+                .map(|(i, _)| i)
+                .collect();
+            if !kids.is_empty() {
+                seq.push(Item::Card {
+                    idx,
+                    grouped: false,
+                    last_in_group: false,
+                });
+                for (k, &kid) in kids.iter().enumerate() {
+                    seq.push(Item::Card {
+                        idx: kid,
+                        grouped: true,
+                        last_in_group: k + 1 == kids.len(),
+                    });
+                }
+                continue;
+            }
+        }
         match grouped_parent(&ag.cwd) {
             Some(p) => {
                 if seen.insert(p.clone()) {
@@ -312,12 +363,10 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                         path: p.clone(),
                     });
                 }
-                let last_in_group = !app.agents.iter().skip(idx + 1).any(|o| parent_of(&o.cwd).as_deref() == Some(p.as_str())
-                    && counts.get(&p).copied().unwrap_or(0) >= 2);
                 seq.push(Item::Card {
                     idx,
                     grouped: true,
-                    last_in_group,
+                    last_in_group: last_of[&p] == idx,
                 });
             }
             None => seq.push(Item::Card {

@@ -406,6 +406,7 @@ mod tests {
             model: String::new(),
             state,
             session: Session::default(),
+            checkout: None,
         }
     }
 
@@ -500,6 +501,48 @@ mod tests {
                 avatar::AVATAR_ROWS
             );
         }
+    }
+
+    #[test]
+    fn master_is_root_of_its_worktrees() {
+        use crate::checkout::Checkout;
+        let in_checkout = |mut ag: Agent, top: &str| {
+            ag.checkout = Some(Checkout {
+                top: top.into(),
+                main: "/app/w/main".into(),
+            });
+            ag
+        };
+        let mut app = App::new(Feed::new("/proc", ""));
+        app.agents = vec![
+            in_checkout(
+                agent("Review jon", "s1", 1, "/app/w/ai/jon", State::Waiting),
+                "/app/w/ai/jon",
+            ),
+            in_checkout(
+                agent("Review lili", "s2", 2, "/app/w/ai/lili", State::Idle),
+                "/app/w/ai/lili",
+            ),
+            in_checkout(
+                agent("Review main", "s3", 3, "/app/w/main", State::Working),
+                "/app/w/main",
+            ),
+        ];
+        app.styles = Styles::new(true);
+        app.kitty = false;
+        let lines = render(&mut app, 120, 40);
+        assert!(
+            !lines.iter().any(|l| l.contains("/app/w/ai (")),
+            "worktrees under a running master keep a parent header"
+        );
+        let root = card_line_of(&lines, "Review main").expect("master card not drawn");
+        let jon = card_line_of(&lines, "Review jon").expect("jon card not drawn");
+        let lili = card_line_of(&lines, "Review lili").expect("lili card not drawn");
+        assert!(root < jon && jon < lili, "master must head its tree: {root} {jon} {lili}");
+        let branch = |row: usize| lines[row].chars().nth(1);
+        assert_eq!(branch(root), Some(' '), "master card must not be indented");
+        assert_eq!(branch(jon), Some('├'));
+        assert_eq!(branch(lili), Some('└'));
     }
 
     #[test]

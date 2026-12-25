@@ -9,7 +9,8 @@ Single-process Rust terminal UI. Ratatui/crossterm runs the event loop in `src/t
 - **`sessions.rs`** transcript JSONL reader: `Reader::read_new`, `restarted`, `load`. Keeps `message` and `custom_message` records only.
 - **`tail.rs`** follows appended lines once each; reports truncation via `restarted`.
 - **`feed.rs`** each `poll` rescans processes and reads new transcript lines; `live()` returns the sessions. It owns the transcript records in an `Rc<Vec<Record>>`: it clears the previous poll's sessions before reading, so appends happen in place.
-- **`model.rs`** `fold` turns live sessions into `Agent`s: keyed by session ID or `pid:<n>`, named by title or cwd base.
+- **`checkout.rs`** git checkout of a cwd: the worktree root and its master checkout, read from `.git` (directory for the master, file for a linked worktree). Read-only.
+- **`model.rs`** `fold` turns live sessions into `Agent`s: keyed by session ID or `pid:<n>`, named by title or cwd base, with their checkout.
 - **`status.rs`** classifies an agent's state (working / waiting / idle) from its newest transcript turn.
 - **`tui/mod.rs`** `App` state (including pane `Focus` and scroll offsets), key handling, 500 ms poll loop, `run`. One view only; Tab cycles pane focus.
 - **`tui/view.rs`** the board view: top bar, selectable agent cards (selected card marked by a thick green left bar), chat bubbles, session details, and a bottom row holding the STATS pane (per-model usage shares) beside the borderless TIMELINE.
