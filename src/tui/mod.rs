@@ -1,6 +1,6 @@
 //! Shows the running omp sessions: a top bar, then three panes (the
-//! selectable agents list, each session a card with a rounded outline when
-//! selected; the selected session's conversation as chat;
+//! selectable agents list, each session a card (the selected one has a green
+//! title); the selected session's conversation as chat;
 //! and the selected session's details), with a full-width timeline of
 //! every agent's activity underneath. Tab cycles keyboard focus between
 //! the panes (the focused pane's border is highlighted); up/down then act
@@ -132,8 +132,8 @@ impl Styles {
         }
     }
 
-    /// Outline of the selected agent card: bold bright green rounded box.
-    pub(super) fn selected_card(self) -> Style {
+    /// Title of the selected agent card: bold bright green.
+    pub(super) fn selected_title(self) -> Style {
         if self.colour {
             Style::default()
                 .fg(Color::Green)
@@ -596,20 +596,11 @@ mod tests {
     }
 
     /// The index of the first agent-card line containing `sub`. Card lines start
-    /// with the agents pane border, two padding columns, then the selected
-    /// card's outline (`╭`/`│` at its left edge), a tree rule (`┃`/`┣`/`┗`), or
-    /// a blank margin — unlike the chat and session panes whose text starts
-    /// right after their border.
+    /// with the agents pane border; the card's avatar or tree rule sits right
+    /// after it, so the check looks only at the agents-pane segment.
     fn card_line_of(lines: &[String], sub: &str) -> Option<usize> {
         lines.iter().position(|l| {
-            let mut it = l.chars();
-            it.next() == Some('│')
-                && it.next() == Some(' ')
-                && it.next() == Some(' ')
-                && matches!(
-                it.next(),
-                Some('╭') | Some('│') | Some('┃') | Some('┣') | Some('┗') | Some(' ')
-            )
+            l.starts_with('│')
                 // Only the agents-pane segment of the line (the first 60
                 // cells at the 120-wide test size), not the chat/session
                 // text sharing the row.
@@ -644,12 +635,12 @@ mod tests {
                 panic!("{dir}: card line {name:?} not drawn");
             };
             // Grouped cards are indented by 4 past the pane's 2-column padding,
-            // so the picture sits at col 8.
+            // so the picture sits at col 7.
             assert!(
                 has_avatar(
                     app.placements(),
                     dir,
-                    8,
+                    7,
                     row as u16,
                     avatar::AVATAR_COLS as u16,
                     avatar::AVATAR_ROWS as u16
@@ -702,13 +693,8 @@ mod tests {
         );
         // The tree rule sits after the border and the two padding columns.
         let rule = |row: usize| lines[row].chars().nth(5);
-        // The root's avatar covers the rule's column on its own two rows; the
-        // rule shows from the row below it.
-        assert_eq!(
-            rule(root + 2),
-            Some('┃'),
-            "master's rule must run below its avatar"
-        );
+        // The root's two rows are its avatar; the first child's elbow follows
+        // directly beneath it.
         assert_eq!(rule(jon), Some('┣'));
         assert_eq!(rule(lili), Some('┗'));
         assert_eq!(
@@ -739,12 +725,14 @@ mod tests {
         // Branch connectors on the grouped cards (┣ non-last, ┗ last).
         assert!(lines.iter().any(|l| l.contains('┣')), "no ┣ branch");
         assert!(lines.iter().any(|l| l.contains('┗')), "no ┗ branch");
-        // The ungrouped agent's card starts at the margin (no branch before
-        // its name on its line).
+        // The ungrouped agent's card has no tree rule before its name.
         let solo_row = card_line_of(&lines, "Solo").unwrap();
         assert!(
-            lines[solo_row].trim_start_matches('│').starts_with(' '),
-            "solo card indented/branched: {:?}",
+            !lines[solo_row]
+                .chars()
+                .take(8)
+                .any(|c| matches!(c, '┃' | '┣' | '┗')),
+            "solo card has a tree rule: {:?}",
             lines[solo_row]
         );
     }
@@ -882,26 +870,22 @@ mod tests {
     }
 
     #[test]
-    fn selected_agent_card_has_a_rounded_outline_and_others_do_not() {
+    fn selected_agent_title_is_green_and_others_are_not() {
         let mut app = board_app();
         let buf = render_buffer(&mut app, 120, 40);
-        // The fixture agents share the /app/x parent, so they are grouped: card
-        // 0 (`mveek`) is selected; its box spans rows 4..=8 from col 7.
-        let top_left = buf.cell((7, 4)).unwrap();
-        assert_eq!(top_left.symbol(), "╭");
-        assert_eq!(top_left.style().fg, Some(Color::Green));
-        assert!(top_left.style().add_modifier.contains(Modifier::BOLD));
-        let top_right = (0u16..120).find(|&x| buf.cell((x, 4)).unwrap().symbol() == "╮");
-        assert!(
-            top_right.is_some(),
-            "no top-right corner on the selected card"
-        );
-        assert_eq!(buf.cell((7, 8)).unwrap().symbol(), "╰");
-        assert_eq!(buf.cell((7, 6)).unwrap().symbol(), "│");
-        assert_eq!(buf.cell((10, 4)).unwrap().symbol(), "─");
-        // The margin and the next card (5 rows down) carry no outline.
-        assert_ne!(buf.cell((3, 6)).unwrap().symbol(), "│");
-        assert_ne!(buf.cell((7, 10)).unwrap().symbol(), "╭");
+        let lines = render(&mut app, 120, 40);
+        // Card 0 (`mveek`) is selected. Its title starts with `R` in the
+        // agents pane (the first 60 columns).
+        let title_fg = |name: &str| {
+            let row = card_line_of(&lines, name).unwrap() as u16;
+            let x = (0u16..60)
+                .find(|&x| buf.cell((x, row)).unwrap().symbol() == "R")
+                .unwrap();
+            buf.cell((x, row)).unwrap().style().fg
+        };
+        assert_eq!(title_fg("Review mveek"), Some(Color::Green));
+        assert_ne!(title_fg("Review jon"), Some(Color::Green));
+        assert_ne!(title_fg("Review lili"), Some(Color::Green));
         // Status icons ride in the badges.
         let lines = render(&mut app, 120, 40);
         assert!(
@@ -1346,7 +1330,7 @@ mod tests {
         let lines = render(&mut app, 120, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
-            has_avatar(app.placements(), "brand-new-dir", 4, row as u16, 4, 2),
+            has_avatar(app.placements(), "brand-new-dir", 3, row as u16, 4, 2),
             "brand-new-dir: no picture at row {row}: {:?}",
             app.placements()
         );
@@ -1361,7 +1345,7 @@ mod tests {
         let lines = render(&mut app, 120, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
-            has_avatar(app.placements(), "go-teams", 4, row as u16, 4, 2),
+            has_avatar(app.placements(), "go-teams", 3, row as u16, 4, 2),
             "go-teams: no picture at row {row}: {:?}",
             app.placements()
         );
