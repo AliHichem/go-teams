@@ -854,7 +854,7 @@ mod tests {
         assert!(!thumb_on(&buf, 119, 28, 38), "timeline thumb without overflow");
 
         // Fifteen agents overflow the agents pane (visible cards < 15) and
-        // the timeline (9 lanes shown at this height).
+        // the timeline (8 lanes shown at this height).
         for i in 0..12 {
             let mut ag = agent(
                 &format!("Extra {i}"),

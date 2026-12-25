@@ -565,11 +565,11 @@ fn timeline_agents(app: &App) -> impl Iterator<Item = (usize, &Agent)> {
 }
 
 /// Height of the timeline pane: two rows per lane (pill plus model name
-/// underneath), the axis and legend, and the padding rows above and below,
-/// up to three fifths of the screen.
+/// underneath), the axis, a spacer and the legend, and the padding rows
+/// above and below, up to three fifths of the screen.
 fn timeline_height(app: &App, frame_h: i32) -> i32 {
     let lanes = timeline_agents(app).count() as i32;
-    let want = lanes.min(TL_MAX_LANES) * 2 + 2 + 2 * TL_PAD_Y as i32;
+    let want = lanes.min(TL_MAX_LANES) * 2 + 3 + 2 * TL_PAD_Y as i32;
     want.min((frame_h * 3 / 5).max(3))
 }
 
@@ -777,9 +777,11 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         ),
         Span::styled(axis_text, app.styles.dim()),
     ]));
-    // Rows left under the axis: each lane is two rows (pill, model name),
+    // A spacer row sits under the axis, as lanes are spaced under the pill.
+    rows.push(Line::default());
+    // Rows left under the spacer: each lane is two rows (pill, model name),
     // and the last row is the legend.
-    let lane_room = ((inner.height as i32 - 2).max(0) / 2) as usize;
+    let lane_room = ((inner.height as i32 - 3).max(0) / 2) as usize;
     let (lanes, lane_start, lane_visible) = timeline_lanes(app, plot_w, range, lane_room);
     for line in lanes {
         rows.push(line);
