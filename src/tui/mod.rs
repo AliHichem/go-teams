@@ -1098,7 +1098,7 @@ mod tests {
         let buf = render_buffer(&mut app, 120, 40);
         assert!(thumb_on(&buf, 119, 1, 30), "no chat thumb on overflow");
 
-        // The session strip's details overflow its pane (right border col 119).
+        // The session details overflow their band (right border col 119).
         let mut app = board_app();
         app.sess_back = 2;
         let buf = render_buffer(&mut app, 120, 40);

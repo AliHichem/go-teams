@@ -1,7 +1,8 @@
 //! Rendering. The board view: a top bar, the agents pane (each agent a
-//! selectable card, the selected one outlined by a rounded box), a session
-//! strip above the selected session's conversation (the worktree's earlier
-//! sessions on the left, the session's details on the right), plus a
+//! selectable card, the selected one outlined by a rounded box), one bordered
+//! session pane (the worktree's earlier sessions on the left and the session's
+//! details on the right of a rule in its top band, the conversation below the
+//! rule), plus a
 //! full-width TIMELINE pane underneath with one lane per agent that has
 //! records. Tab cycles keyboard focus between the panes (the earlier-sessions
 //! list is one of them); the focused pane's border is highlighted.
@@ -47,7 +48,7 @@ const PANE_CHROME_H: i32 = 2 + 2 * PANE_PAD_Y as i32;
 /// Columns a bordered pane takes besides its content: the two borders and
 /// the padding columns on each side.
 const PANE_CHROME_W: i32 = 2 + 2 * PANE_PAD_X as i32;
-/// Detail rows the session pane lists (see `session_rows`).
+/// Detail rows the session details list (see `session_rows`).
 const SESSION_ROWS: i32 = 9;
 
 /// Renders the app's current view into `frame` and returns the avatar
@@ -158,90 +159,56 @@ fn top_bar(app: &App) -> Line<'static> {
     ])
 }
 
-/// Draws the agents pane, the session strip and the conversation in h lines,
-/// starting at line `top`: the agents pane beside the strip over the chat, or
-/// stacked (agents, strip, chat) when the terminal is narrow. Also returns the
-/// agent and conversation pictures.
+/// Draws the agents pane and the session pane in h lines, starting at line
+/// `top`: the agents pane beside the session pane, or stacked (agents, session
+/// pane) when the terminal is narrow. Also returns the agent and conversation
+/// pictures.
 fn body(app: &App, frame: &mut Frame, top: i32, h: i32) -> Vec<Placement> {
     let width = frame.area().width as i32;
     let (agent_w, agents_h) = agents_pane(app, width, h);
-    let sess_h = session_strip_h(h);
     let mut imgs = Vec::new();
     if width < STACK_BELOW {
-        // The chat keeps what is left; agents and session yield first.
-        let chat_h = h - agents_h - sess_h;
+        // The session pane keeps what is left; the agents pane yields first.
         imgs.extend(agent_pane(app, frame, 0, top, width, agents_h));
-        session_strip(app, frame, 0, top + agents_h, width, sess_h);
-        imgs.extend(chat_with_pictures(
+        imgs.extend(session_pane(
             app,
             frame,
             0,
-            top + agents_h + sess_h,
+            top + agents_h,
             width,
-            chat_h,
+            h - agents_h,
         ));
         return imgs;
     }
-    let mid_w = width - agent_w;
     imgs.extend(agent_pane(app, frame, 0, top, agent_w, agents_h));
-    session_strip(app, frame, agent_w, top, mid_w, sess_h);
-    imgs.extend(chat_with_pictures(
-        app,
-        frame,
-        agent_w,
-        top + sess_h,
-        mid_w,
-        h - sess_h,
-    ));
+    imgs.extend(session_pane(app, frame, agent_w, top, width - agent_w, h));
     imgs
 }
 
-/// The height of the session strip in a body h lines tall: the selector's
-/// title and HIST_VISIBLE rows with the chrome, at most a quarter of the body
-/// so the conversation keeps its room.
-fn session_strip_h(h: i32) -> i32 {
-    (PANE_CHROME_H + 1 + HIST_VISIBLE as i32).min(h / 4)
+/// The height of the top band of the session pane (the selector's title and
+/// HIST_VISIBLE rows, and the details' rows) in a pane h lines tall: at most a
+/// quarter of the pane's content so the conversation keeps its room.
+fn session_band_h(h: i32) -> i32 {
+    (1 + HIST_VISIBLE as i32).min((h - PANE_CHROME_H) / 4)
 }
 
-/// Draws the earlier-sessions selector at the strip's left and the selected
-/// session's details at its right, both in the w x h box at (x, y).
-fn session_strip(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
-    let sel_w = SESSION_W.min(w / 3);
-    let det_x = x + sel_w;
-    let det_w = w - sel_w;
-    draw_pane(
-        frame,
-        x,
-        y,
-        sel_w,
-        h,
-        pane_border(app, Focus::History),
-        history_rows(app, sel_w - PANE_CHROME_W, h - PANE_CHROME_H),
-    );
-    draw_pane(
-        frame,
-        det_x,
-        y,
-        det_w,
-        h,
-        pane_border(app, Focus::Session),
-        session_rows(app, det_w - PANE_CHROME_W, h - PANE_CHROME_H),
-    );
-    vscroll(
-        app,
-        frame,
-        det_x + det_w - 1,
-        y + 1,
-        h - 2,
-        Focus::Session,
-        SESSION_ROWS as usize,
-        (h - PANE_CHROME_H).max(0) as usize,
-        app.sess_back,
-    );
+/// Draws one glyph at (col, row) if it lies on the screen.
+fn put(frame: &mut Frame, col: i32, row: i32, glyph: &str, style: Style) {
+    let area = frame.area();
+    if col < 0 || row < 0 || col >= area.right() as i32 || row >= area.bottom() as i32 {
+        return;
+    }
+    frame
+        .buffer_mut()
+        .set_string(col as u16, row as u16, glyph, style);
 }
 
-/// The conversation pane at (x, y), w x h, with the avatars of its senders.
-fn chat_with_pictures(
+/// The session pane at (x, y), w x h: one rounded box holding the earlier
+/// sessions (left of the top band), the selected session's details (right of
+/// it), and the conversation below a rule. The box is highlighted while any
+/// of its three parts has focus. Its content is inset by the same padding as
+/// every other bordered pane. Returns the conversation's pictures.
+fn session_pane(
     app: &App,
     frame: &mut Frame,
     x: i32,
@@ -249,7 +216,97 @@ fn chat_with_pictures(
     w: i32,
     h: i32,
 ) -> Vec<Placement> {
-    let slots = chat_pane(app, frame, x, y, w, h);
+    if w < PANE_CHROME_W + 2 || h < 12 {
+        return Vec::new();
+    }
+    let (pad_x, pad_y) = (PANE_PAD_X as i32, PANE_PAD_Y as i32);
+    let band = session_band_h(h);
+    let sel_w = SESSION_W.min((w - 2) / 3);
+    let div = x + 1 + sel_w; // column of the vertical rule in the top band
+    let top = y + 1 + pad_y; // first row of the top band
+    let rule = top + band + pad_y; // row of the horizontal rule
+    let chat_top = rule + 1 + pad_y; // row of the conversation's header
+    let chat_h = (y + h - 1 - pad_y) - chat_top; // up to the bottom padding
+
+    let focused = matches!(app.focus, Focus::History | Focus::Session | Focus::Chat);
+    let border = if focused {
+        app.styles.focus_border()
+    } else {
+        app.styles.border()
+    };
+    let area = rect(x, y, w, h).intersection(frame.area());
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(border),
+        area,
+    );
+    for col in x + 1..x + w - 1 {
+        put(frame, col, rule, "─", border);
+    }
+    for row in y + 1..rule {
+        put(frame, div, row, "│", border);
+    }
+    put(frame, x, rule, "├", border);
+    put(frame, x + w - 1, rule, "┤", border);
+    put(frame, div, y, "┬", border);
+    put(frame, div, rule, "┴", border);
+
+    let sel_tw = (sel_w - 2 * pad_x).max(0);
+    frame.render_widget(
+        Paragraph::new(history_rows(app, sel_tw, band)),
+        rect(x + 1 + pad_x, top, sel_tw, band),
+    );
+    let det_x = div + 1 + pad_x;
+    let det_tw = (x + w - 1 - pad_x - det_x).max(0);
+    frame.render_widget(
+        Paragraph::new(session_rows(app, det_tw, band)),
+        rect(det_x, top, det_tw, band),
+    );
+    vscroll(
+        app,
+        frame,
+        x + w - 1,
+        top,
+        band,
+        Focus::Session,
+        SESSION_ROWS as usize,
+        band.max(0) as usize,
+        app.sess_back,
+    );
+
+    let chat_tw = w - PANE_CHROME_W;
+    let (bubbles, mut slots, first_shown, shown, total) =
+        chat_rows(app, chat_tw, chat_h - 2);
+    let mut rows = Vec::with_capacity(bubbles.len() + 2);
+    rows.push(chat_header(app));
+    rows.extend(bubbles);
+    rows.push(Line::from(Span::styled(
+        clip("Send message to active group...", chat_tw),
+        app.styles.dim(),
+    )));
+    // Slots are relative to the box's inner corner (avatar::place adds one);
+    // shift them past the padding, the top band, the rule and the header.
+    for s in &mut slots {
+        s.x += pad_x;
+        s.y += chat_top - y;
+    }
+    frame.render_widget(
+        Paragraph::new(rows),
+        rect(x + 1 + pad_x, chat_top, chat_tw, chat_h),
+    );
+    vscroll(
+        app,
+        frame,
+        x + w - 1,
+        chat_top,
+        chat_h,
+        Focus::Chat,
+        total,
+        shown,
+        first_shown,
+    );
     avatar::place(&slots, x, y, w, h, &app.pics)
 }
 
@@ -1079,39 +1136,6 @@ fn badge_style(app: &App, s: State) -> Style {
     }
 }
 
-/// The selected session's conversation in a bordered pane, w x h: the title,
-/// the bubbles, and a disabled input line. The border is highlighted while
-/// the chat has focus. Returns the avatar slots relative to the pane's border.
-fn chat_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Slot> {
-    let (bubbles, mut slots, first_shown, shown, total) =
-        chat_rows(app, w - PANE_CHROME_W, h - PANE_CHROME_H - 2);
-    let mut rows = Vec::with_capacity(bubbles.len() + 2);
-    rows.push(chat_header(app));
-    rows.extend(bubbles);
-    // Slots are relative to the inner area; shift them past the padding and
-    // the header line.
-    for s in &mut slots {
-        s.x += PANE_PAD_X as i32;
-        s.y += PANE_PAD_Y as i32 + 1;
-    }
-    rows.push(Line::from(Span::styled(
-        clip("Send message to active group...", w - PANE_CHROME_W),
-        app.styles.dim(),
-    )));
-    draw_pane(frame, x, y, w, h, pane_border(app, Focus::Chat), rows);
-    vscroll(
-        app,
-        frame,
-        x + w - 1,
-        y + 1,
-        h - 2,
-        Focus::Chat,
-        total,
-        shown,
-        first_shown,
-    );
-    slots
-}
 
 /// The earlier-sessions selector: a title, then the earlier sessions in the
 /// selected worktree from the scroll position, at most HIST_VISIBLE, each
@@ -1402,32 +1426,6 @@ fn draw_line(frame: &mut Frame, area: Rect, line: Line<'static>) {
         return;
     }
     frame.render_widget(Paragraph::new(line), area);
-}
-
-/// Draws rows inside a rounded border of total size w x h at (x, y), inset by
-/// the pane padding.
-fn draw_pane(
-    frame: &mut Frame,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    border: Style,
-    rows: Vec<Line<'static>>,
-) {
-    let area = rect(x, y, w, h).intersection(frame.area());
-    if area.is_empty() {
-        return;
-    }
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(border);
-    let inner = block.inner(area).inner(Margin::new(PANE_PAD_X, PANE_PAD_Y));
-    frame.render_widget(block, area);
-    if !inner.is_empty() {
-        frame.render_widget(Paragraph::new(rows), inner);
-    }
 }
 
 /// A rectangle clamped to non-negative coordinates.
