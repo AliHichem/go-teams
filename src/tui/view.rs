@@ -562,6 +562,8 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
         .count();
     let mut imgs = Vec::new();
     let mut visible_cards = 0usize;
+    // A group rule still running across sub rows of the previous card.
+    let mut rule_pending = false;
     let mut y = area.y as i32;
     for item in &seq[start_idx..] {
         let ih = item.height();
@@ -589,24 +591,49 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 state,
                 depth,
             } => {
-                let badge_text = badge(*state);
+                let _ = agent;
+                // Sub rows hang 2 columns past the card text start, under the
+                // parent avatar's right edge; the mini avatar (2x1) sits
+                // there, then the badge and name. Blue marks subagents.
                 let text = format!(
                     "{}{} {}",
                     "  ".repeat(*depth),
-                    badge_text,
+                    badge(*state),
                     name
                 );
                 let style = if *state == State::Done {
                     app.styles.dim()
                 } else {
-                    app.styles.bold()
+                    app.styles.fg(12)
                 };
-                let _ = agent;
+                let x0 = area.x as i32 + AVATAR_COLS as i32 + 1 + 2 * (*depth as i32);
                 draw_line(
                     frame,
-                    rect(area.x as i32 + AVATAR_COLS as i32 + 1, y, area.width as i32, 1),
+                    rect(x0 + MINI_AVATAR_COLS as i32 + 1, y, area.width as i32, 1),
                     Line::from(Span::styled(clip(&text, area.width as i32), style)),
                 );
+                let slot = Slot {
+                    name: name.clone(),
+                    x: 0,
+                    y: 0,
+                    cols: MINI_AVATAR_COLS,
+                    rows: MINI_AVATAR_ROWS,
+                };
+                imgs.extend(avatar::place_in(
+                    &[slot],
+                    x0,
+                    y,
+                    MINI_AVATAR_COLS as i32,
+                    1,
+                    &app.pics,
+                ));
+                // Keep a pending group rule running through the sub rows.
+                if rule_pending {
+                    if let Some(cell) = frame.buffer_mut().cell_mut((area.x + 2, y as u16)) {
+                        cell.set_symbol("┃");
+                        cell.set_style(app.styles.dim());
+                    }
+                }
             }
             Item::Card {
                 idx,
@@ -673,34 +700,67 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     // after the card text. The root's rule starts on its avatar's
                     // top row, under the picture, and runs down through its group.
                     // A child's ┣━ (┗━ for the group's last card) sits on its name
-                    // row, the card's top row; the last child's rule ends there.
+                    // row, the card's top row; the last child's rule ends there —
+                    // or, when the last card has subagents, at its last sub row,
+                    // which is drawn below via `rule_pending`.
                     let first = card.y as i32;
-                    let last = if *last_in_group {
+                    let ends_here = *last_in_group && !has_visible_subs(&app.agents[*idx].subs, app.show_inactive);
+                    let last = if ends_here {
                         card.y as i32
                     } else {
                         card.y as i32 + CARD_H - 1
                     };
-                    for row in first..=last {
-                        let name_row = *grouped && row == card.y as i32;
-                        let sym = if name_row {
-                            if *last_in_group {
-                                "┗"
-                            } else {
-                                "┣"
+                    rule_pending = !ends_here;
+                    match (*grouped, *last_in_group) {
+                        (true, true) if !ends_here => {
+                            // Last card with subs: rule runs to the card bottom.
+                            for row in first..=last {
+                                if let Some(cell) =
+                                    frame.buffer_mut().cell_mut((area.x + 2, row as u16))
+                                {
+                                    cell.set_symbol("┃");
+                                    cell.set_style(app.styles.dim());
+                                }
                             }
-                        } else {
-                            "┃"
-                        };
-                        if let Some(cell) = frame.buffer_mut().cell_mut((area.x + 2, row as u16)) {
-                            cell.set_symbol(sym);
-                            cell.set_style(app.styles.dim());
-                        }
-                        if name_row {
                             if let Some(cell) =
-                                frame.buffer_mut().cell_mut((area.x + 3, row as u16))
+                                frame.buffer_mut().cell_mut((area.x + 2, card.y as u16))
+                            {
+                                cell.set_symbol("┣");
+                                cell.set_style(app.styles.dim());
+                            }
+                            if let Some(cell) =
+                                frame.buffer_mut().cell_mut((area.x + 3, card.y as u16))
                             {
                                 cell.set_symbol("━");
                                 cell.set_style(app.styles.dim());
+                            }
+                        }
+                        _ => {
+                            for row in first..=last {
+                                let name_row = *grouped && row == card.y as i32;
+                                let sym = if name_row {
+                                    if *last_in_group {
+                                        "┗"
+                                    } else {
+                                        "┣"
+                                    }
+                                } else {
+                                    "┃"
+                                };
+                                if let Some(cell) =
+                                    frame.buffer_mut().cell_mut((area.x + 2, row as u16))
+                                {
+                                    cell.set_symbol(sym);
+                                    cell.set_style(app.styles.dim());
+                                }
+                                if name_row {
+                                    if let Some(cell) =
+                                        frame.buffer_mut().cell_mut((area.x + 3, row as u16))
+                                    {
+                                        cell.set_symbol("━");
+                                        cell.set_style(app.styles.dim());
+                                    }
+                                }
                             }
                         }
                     }
@@ -710,6 +770,12 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
         y += ih;
     }
     (imgs, cards_before, visible_cards)
+}
+
+/// Whether any subagent in the subtree has a visible row.
+fn has_visible_subs(subs: &[crate::model::Sub], show: bool) -> bool {
+    subs.iter()
+        .any(|s| visible_sub(s, show) || has_visible_subs(&s.subs, show))
 }
 
 /// Whether a subagent's row shows: always for working/waiting, for

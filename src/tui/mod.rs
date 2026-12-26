@@ -470,9 +470,20 @@ impl App {
         }
     }
 
-    /// Generates (once) the picture of every current agent's worktree dir.
+    /// Generates (once) the picture of every current agent's worktree dir
+    /// and subagent name (mini avatars under the cards are keyed by spawn
+    /// name).
     fn ensure_pics(&mut self) {
-        let dirs: Vec<String> = self.agents.iter().map(|a| a.dir().to_string()).collect();
+        fn sub_names(subs: &[crate::model::Sub], out: &mut Vec<String>) {
+            for s in subs {
+                out.push(s.name.clone());
+                sub_names(&s.subs, out);
+            }
+        }
+        let mut dirs: Vec<String> = self.agents.iter().map(|a| a.dir().to_string()).collect();
+        for ag in &self.agents {
+            sub_names(&ag.subs, &mut dirs);
+        }
         for dir in dirs {
             if !self.pics.iter().any(|p| p.name == dir) {
                 let id = (self.id_base << 24) | (self.pics.len() as u32 + 1);
