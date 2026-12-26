@@ -31,8 +31,9 @@ use avatar::{Avatar, Placement};
 pub const POLL_EVERY: Duration = Duration::from_millis(500);
 /// Board panes stack vertically narrower than this, columns.
 const STACK_BELOW: i32 = 100;
-/// Board agents pane width cap, columns. The pane takes at most half the width.
-const AGENTS_W: i32 = 72;
+/// Board agents pane width cap, columns. The pane takes 40% of the width,
+/// at most this many columns.
+const AGENTS_W: i32 = 96;
 /// Board session details pane width cap, columns; also the earlier-sessions selector's.
 const SESSION_W: i32 = 36;
 /// Earlier sessions shown in the selector; the rest scroll.
@@ -650,7 +651,7 @@ mod tests {
     #[test]
     fn agent_avatars_sit_on_their_cards() {
         let mut app = board_app();
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         for (dir, name) in [
             ("mveek", "Review mveek"),
             ("jon", "Review jon"),
@@ -704,7 +705,7 @@ mod tests {
         ];
         app.styles = Styles::new(true);
         app.kitty = false;
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         assert!(
             !lines.iter().any(|l| l.contains("/app/w/ai (")),
             "worktrees under a running master keep a parent header"
@@ -735,7 +736,7 @@ mod tests {
         // A fourth agent in a shallow parent stays ungrouped.
         app.agents
             .push(agent("Solo", "solo1", 99, "/app/go-teams", State::Idle));
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         // Header for the shared /app/x parent (3 members).
         assert!(
             lines
@@ -765,7 +766,7 @@ mod tests {
     #[test]
     fn agent_cards_show_dir_under_the_name() {
         let mut app = board_app();
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         // Titled session: the full cwd sits on the line under the title,
         // and the status badge rides on the title line itself.
         let row = card_line_of(&lines, "Review jon").unwrap();
@@ -781,7 +782,7 @@ mod tests {
         );
         // Untitled session (name == dir): same full cwd under the dir name.
         app.agents[0].name = "mveek".into();
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         let row = card_line_of(&lines, "mveek").unwrap();
         assert!(
             lines[row + 1].contains("/app/x/mveek"),
@@ -884,8 +885,8 @@ mod tests {
 
     #[test]
     fn agents_pane_is_wider() {
-        // Half the width, capped at AGENTS_W (72).
-        for (w, want) in [(120u16, 60usize), (145u16, 72), (100u16, 50)] {
+        // 40% of the width, capped at AGENTS_W (96).
+        for (w, want) in [(120u16, 48usize), (240u16, 96), (100u16, 40)] {
             let mut app = board_app();
             let lines = render(&mut app, w, 40);
             // The session pane's top-left corner sits right after the agents pane.
@@ -1049,16 +1050,16 @@ mod tests {
             .iter()
             .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        // The timeline sits right of the 60-column STATS pane, inside its
-        // 4-column padding: the plot is 120 - 60 - 8 (padding) - 14 (gutter)
-        // = 38 cells wide.
+        // The timeline sits right of the 48-column STATS pane, inside its
+        // 4-column padding: the plot is 120 - 48 - 8 (padding) - 14 (gutter)
+        // = 50 cells wide.
         let xb = view::tl_pos(
             now - Duration::from_secs(60),
             now - Duration::from_secs(600),
             now,
-            38,
+            50,
         );
-        let cap_x = 60u16 + 4 + 14 + xb as u16; // stats pane + padding + gutter + plot
+        let cap_x = 48u16 + 4 + 14 + xb as u16; // stats pane + padding + gutter + plot
         assert_eq!(buf.cell((cap_x, lane_row)).unwrap().symbol(), "◗");
         assert!(
             (cap_x + 1..119u16).all(
@@ -1084,10 +1085,10 @@ mod tests {
             (y0..=y1).any(|y| buf.cell((x, y)).map(|c| c.symbol()) == Some("█"))
         }
         // Nothing overflows with three quiet agents at 120x40: no thumbs on
-        // the agents pane's right border (col 59) or the timeline's (col 119).
+        // the agents pane's right border (col 47) or the timeline's (col 119).
         let mut app = board_app();
         let buf = render_buffer(&mut app, 120, 40);
-        assert!(!thumb_on(&buf, 59, 1, 38), "agents thumb without overflow");
+        assert!(!thumb_on(&buf, 47, 1, 38), "agents thumb without overflow");
         assert!(
             !thumb_on(&buf, 119, 28, 38),
             "timeline thumb without overflow"
@@ -1111,7 +1112,7 @@ mod tests {
             app.agents.push(ag);
         }
         let buf = render_buffer(&mut app, 120, 40);
-        assert!(thumb_on(&buf, 59, 1, 30), "no agents thumb on overflow");
+        assert!(thumb_on(&buf, 47, 1, 30), "no agents thumb on overflow");
         assert!(thumb_on(&buf, 119, 15, 30), "no timeline thumb on overflow");
 
         // A long conversation overflows the chat pane (right border col 119).
@@ -1174,13 +1175,13 @@ mod tests {
             "no 25% qwen row"
         );
         // The timeline next to it is borderless: its lane row does not start
-        // with a border glyph at the pane's left edge (col 60).
+        // with a border glyph at the pane's left edge (col 48).
         let buf = render_buffer(&mut app, 120, 40);
         let lane_row = lines
             .iter()
             .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        assert_ne!(buf.cell((60, lane_row)).unwrap().symbol(), "│");
+        assert_ne!(buf.cell((48, lane_row)).unwrap().symbol(), "│");
     }
 
     #[test]
@@ -1224,6 +1225,28 @@ mod tests {
         // …and q and ctrl+c quit.
         assert!(press(&mut app, KeyCode::Char('q')));
         assert!(app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+    }
+
+    #[test]
+    fn badges_and_models_align_in_fixed_columns() {
+        let mut app = board_app();
+        app.agents[0].model = "opencode-go/muse-ember-1.1".into();
+        app.agents[1].model = "claude-haiku-5-5".into();
+        let lines = render(&mut app, 200, 40);
+        let col_of = |sub: &str| -> Option<usize> {
+            lines.iter().find_map(|l| {
+                let s = l.chars().take(90).collect::<String>();
+                s.find(sub).map(|b| s[..b].chars().count())
+            })
+        };
+        // Badges end at the same column on every card; models start together.
+        // (Different badge widths shift the `[` itself; the model column is
+        // what must line up exactly.)
+        assert!(col_of("[●").is_some());
+        assert!(col_of("[◆").is_some());
+        let m0 = col_of("muse-ember").expect("muse model missing");
+        let m1 = col_of("claude-haiku").expect("claude model missing");
+        assert_eq!(m0, m1, "model starts differ: {m0} vs {m1}");
     }
 
     #[test]
@@ -1404,7 +1427,7 @@ mod tests {
     fn any_worktree_dir_gets_an_avatar() {
         let mut app = board_app();
         app.agents[0].cwd = "/app/brand-new-dir".into();
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
             has_avatar(app.placements(), "brand-new-dir", 3, row as u16, 4, 2),
@@ -1419,7 +1442,7 @@ mod tests {
         // base; with generated pictures every dir name gets one.
         let mut app = board_app();
         app.agents[0].cwd = "/app/go-teams".into();
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
             has_avatar(app.placements(), "go-teams", 3, row as u16, 4, 2),

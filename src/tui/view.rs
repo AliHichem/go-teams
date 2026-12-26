@@ -54,7 +54,10 @@ const PANE_CHROME_H: i32 = 2 + 2 * PANE_PAD_Y as i32;
 const PANE_CHROME_W: i32 = 2 + 2 * PANE_PAD_X as i32;
 /// Detail rows the session details list (see `session_rows`).
 const SESSION_ROWS: i32 = 9;
-
+/// Width of the badge column on agent cards (widest badge `[● WORKING]`).
+const BADGE_COL_W: i32 = 11;
+/// Width of the model column on agent cards and sub rows.
+const MODEL_COL_W: i32 = 18;
 /// Renders the app's current view into `frame` and returns the avatar
 /// placements of the frame.
 pub(super) fn render(app: &App, frame: &mut Frame) -> Vec<Placement> {
@@ -285,7 +288,7 @@ fn session_pane(
 }
 
 /// The width and height of the agents pane in a board body h lines tall.
-/// Wide terminals cap it at half the width and AGENTS_W columns; stacked,
+/// Wide terminals cap it at 40% of the width and AGENTS_W columns; stacked,
 /// it takes its cards' rows, the vertical padding, and at most half of the
 /// body.
 fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
@@ -312,7 +315,7 @@ fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
         let cards_h = CARD_H * app.agents.len() as i32 + extra + CHROME_H;
         return (width, cards_h.min(h / 2).max(CHROME_H + 1));
     }
-    (AGENTS_W.min(width / 2), h)
+    (AGENTS_W.min(width * 2 / 5), h)
 }
 
 /// Draws the agents pane at (x, y), w x h: the `AGENTS [n]` title on its first
@@ -406,6 +409,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
             agent: usize,
             name: String,
             state: State,
+            model: String,
             depth: usize,
         },
     }
@@ -428,12 +432,13 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
     ) {
         for s in subs {
             if visible_sub(s, show_inactive) {
-                seq.push(Item::Sub {
-                    agent,
-                    name: s.name.clone(),
-                    state: s.state,
-                    depth,
-                });
+            seq.push(Item::Sub {
+                agent,
+                name: s.name.clone(),
+                state: s.state,
+                model: s.model.clone(),
+                depth,
+            });
             }
             push_subs(seq, agent, &s.subs, depth + 1, show_inactive);
         }
@@ -589,28 +594,53 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 agent,
                 name,
                 state,
+                model,
                 depth,
             } => {
                 let _ = agent;
                 // Sub rows hang 2 columns past the card text start, under the
                 // parent avatar's right edge; the mini avatar (2x1) sits
-                // there, then the badge and name. Blue marks subagents.
-                let text = format!(
-                    "{}{} {}",
-                    "  ".repeat(*depth),
-                    badge(*state),
-                    name
-                );
+                // there, then the name. Badge and model land on the same
+                // absolute columns as the cards (badge ends at
+                // area.right()-MODEL_COL_W-1), so one invisible table spans
+                // cards and subs. Blue marks subagents.
+                let model = short_model(model);
                 let style = if *state == State::Done {
                     app.styles.dim()
                 } else {
                     app.styles.fg(12)
                 };
                 let x0 = area.x as i32 + AVATAR_COLS as i32 + 1 + 2 * (*depth as i32);
+                let text_x = x0 + MINI_AVATAR_COLS as i32 + 1;
+                let avail = (area.x as i32 + area.width as i32 - text_x).max(0);
+                let right_w = (BADGE_COL_W + 1 + MODEL_COL_W)
+                    .min((avail.max(0)) / 2);
+                let badge_text = badge(*state);
+                let bw = display_width(&badge_text) as i32;
+                let name_w = (avail - right_w).max(0);
+                let name_text = clip(name, name_w);
+                let name_gap = (name_w - display_width(&name_text) as i32).max(0);
+                let badge_pad = (right_w - 1 - MODEL_COL_W - bw).max(0);
+                let mut spans = vec![
+                    Span::styled(
+                        format!(
+                            "{}{}{}",
+                            "  ".repeat(*depth),
+                            name_text,
+                            " ".repeat(name_gap as usize)
+                        ),
+                        style,
+                    ),
+                    Span::styled(" ".repeat(badge_pad as usize), style),
+                    Span::styled(badge_text, badge_style(app, *state)),
+                ];
+                if !model.is_empty() {
+                    spans.push(Span::styled(format!(" {model}"), app.styles.dim()));
+                }
                 draw_line(
                     frame,
-                    rect(x0 + MINI_AVATAR_COLS as i32 + 1, y, area.width as i32, 1),
-                    Line::from(Span::styled(clip(&text, area.width as i32), style)),
+                    rect(text_x, y, avail, 1),
+                    Line::from(spans),
                 );
                 let slot = Slot {
                     name: name.clone(),
@@ -656,9 +686,16 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 if card.width > 0 {
                     let w = card.width as i32;
                     let pad = " ".repeat(AVATAR_COLS as usize + 1);
+                    // Fixed right-hand columns for every card: badge right-
+                    // aligned in its column, model left-aligned after it, so
+                    // the invisible table lines up across cards regardless of
+                    // agent name or badge width.
+                    let right_w = (BADGE_COL_W + 1 + MODEL_COL_W)
+                        .min(((w - pad.len() as i32).max(0)) / 2);
                     let badge_text = badge(ag.state);
                     let bw = display_width(&badge_text) as i32;
-                    let avail = (w - pad.len() as i32 - bw).max(0);
+                    let model_text = short_model(&ag.model);
+                    let avail = (w - pad.len() as i32 - right_w).max(0);
                     let name_text = clip(&ag.name, avail);
                     let gap = (avail - display_width(&name_text) as i32).max(0);
                     let title_style = if selected {
@@ -666,13 +703,19 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     } else {
                         app.styles.bold()
                     };
-                    let name_line = Line::from(vec![
+                    let badge_pad = (right_w - 1 - MODEL_COL_W - bw).max(0);
+                    let mut name_spans = vec![
                         Span::styled(
                             format!("{pad}{name_text}{}", " ".repeat(gap as usize)),
                             title_style,
                         ),
+                        Span::styled(" ".repeat(badge_pad as usize), app.styles.dim()),
                         Span::styled(badge_text, badge_style(app, ag.state)),
-                    ]);
+                    ];
+                    if !model_text.is_empty() {
+                        name_spans.push(Span::styled(format!(" {model_text}"), app.styles.dim()));
+                    }
+                    let name_line = Line::from(name_spans);
                     let dir_line = Line::from(Span::styled(
                         clip(&format!("{pad}{}", ag.cwd), w),
                         app.styles.dim(),
@@ -776,6 +819,17 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
 fn has_visible_subs(subs: &[crate::model::Sub], show: bool) -> bool {
     subs.iter()
         .any(|s| visible_sub(s, show) || has_visible_subs(&s.subs, show))
+}
+
+/// The model label for the cards column: the part after the last `/`
+/// (`opencode-go/muse-ember-1.1` → `muse-ember-1.1`), truncated to 18
+/// columns. Empty when the agent has no model yet.
+fn short_model(model: &str) -> String {
+    if model.is_empty() {
+        return String::new();
+    }
+    let base = model.rsplit('/').next().unwrap_or(model);
+    clip(base, 18)
 }
 
 /// Whether a subagent's row shows: always for working/waiting, for
