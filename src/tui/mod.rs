@@ -230,6 +230,9 @@ pub struct App {
     feed: Feed,
     agents: Vec<Agent>,
     sel: usize,
+    /// Transcript path of the selected subagent row; None selects the
+    /// agent's own card. The agent index is `sel` either way.
+    sub_sel: Option<String>,
     err: Option<String>,
     focus: Focus,
     /// Messages scrolled back from the newest.
@@ -271,6 +274,7 @@ impl App {
             feed,
             agents: Vec::new(),
             sel: 0,
+            sub_sel: None,
             err: None,
             focus: Focus::Agents,
             chat_back: 0,
@@ -310,6 +314,12 @@ impl App {
         }
         self.agents = agents;
         self.sel = clamp(self.sel as isize, self.agents.len());
+        // A selected subagent may have exited the feed since the last poll.
+        if let Some(p) = &self.sub_sel {
+            if Self::find_sub(&self.agents[self.sel].subs, p).is_none() {
+                self.sub_sel = None;
+            }
+        }
         self.earlier = match self.agents.get(self.sel) {
             Some(ag) => sessions::earlier(&self.sessions_root, &ag.cwd, &ag.session.path),
             None => Vec::new(),
@@ -323,13 +333,79 @@ impl App {
         self.ensure_labels();
     }
 
-    /// The transcript the chat pane shows: the selected earlier session, else
-    /// the selected agent's own. Needs at least one agent.
-    fn conversation(&self) -> &Session {
-        match &self.viewed {
-            Some(s) => s,
-            None => &self.agents[self.sel].session,
+    /// `find_sub` for the view layer.
+    pub(super) fn find_sub_pub<'a>(
+        subs: &'a [crate::model::Sub],
+        path: &str,
+    ) -> Option<&'a crate::model::Sub> {
+        Self::find_sub(subs, path)
+    }
+
+    /// The agent's subagent with transcript `path`, searching the whole
+    /// subtree. None when no subagent has that path.
+    fn find_sub<'a>(subs: &'a [crate::model::Sub], path: &str) -> Option<&'a crate::model::Sub> {
+        for s in subs {
+            if s.session.path == path {
+                return Some(s);
+            }
+            if let Some(f) = Self::find_sub(&s.subs, path) {
+                return Some(f);
+            }
         }
+        None
+    }
+
+    /// Flat visible rows for navigation: one `(agent, sub_path)` per card
+    /// and per visible subagent row, in pane order. Sub rows follow the same
+    /// visibility rule as the view (`show_inactive` hides done/idle).
+    pub(super) fn flat_rows(&self) -> Vec<(usize, Option<String>)> {
+        fn push(
+            out: &mut Vec<(usize, Option<String>)>,
+            agent: usize,
+            subs: &[crate::model::Sub],
+            show: bool,
+        ) {
+            for s in subs {
+                if show || matches!(s.state, crate::status::State::Working | crate::status::State::Waiting) {
+                    out.push((agent, Some(s.session.path.clone())));
+                }
+                push(out, agent, &s.subs, show);
+            }
+        }
+        let mut rows = Vec::new();
+        for (i, ag) in self.agents.iter().enumerate() {
+            rows.push((i, None));
+            push(&mut rows, i, &ag.subs, self.show_inactive);
+        }
+        rows
+    }
+
+    /// Index in `flat_rows` of the current selection; falls back to the
+    /// agent's card row.
+    fn sel_row(&self) -> usize {
+        let rows = self.flat_rows();
+        rows.iter()
+            .position(|(a, p)| *a == self.sel && p == &self.sub_sel)
+            .unwrap_or_else(|| {
+                rows.iter()
+                    .position(|(a, p)| *a == self.sel && p.is_none())
+                    .unwrap_or(0)
+            })
+    }
+
+    /// The transcript the chat pane shows: the selected earlier session,
+    /// else the selected subagent's, else the selected agent's own. Needs
+    /// at least one agent.
+    fn conversation(&self) -> &Session {
+        if let Some(s) = &self.viewed {
+            return s;
+        }
+        if let Some(p) = &self.sub_sel {
+            if let Some(sub) = Self::find_sub(&self.agents[self.sel].subs, p) {
+                return &sub.session;
+            }
+        }
+        &self.agents[self.sel].session
     }
 
     /// Index in `earlier` of the selected earlier session.
@@ -522,7 +598,7 @@ impl App {
         if self.agents.is_empty() {
             return;
         }
-        let recs = &self.agents[self.sel].session.records;
+        let recs = &self.conversation().records;
         let last = recs.len() as isize - 1;
         // chat_back k makes recs[last - k] the newest message in view.
         let mut back = self.chat_back as isize + dir;
@@ -532,23 +608,30 @@ impl App {
         self.chat_back = clamp(back, recs.len());
     }
 
-    /// Shifts the selection by one agent (vertical keys, or horizontal keys
-    /// when the view has no columns). A new selection shows the newest messages
-    /// again.
+    /// Shifts the selection by one visible row (vertical keys, or horizontal
+    /// keys when the view has no columns): cards and their subagent rows in
+    /// pane order. A new selection shows the newest messages again and
+    /// drops any earlier-session view.
     fn move_sel(&mut self, dc: isize, dr: isize) {
         let delta = if dr != 0 { dr } else { dc };
-        if delta == 0 {
+        if delta == 0 || self.agents.is_empty() {
             return;
         }
-        let next = clamp(self.sel as isize + delta, self.agents.len());
-        if next != self.sel {
+        let rows = self.flat_rows();
+        if rows.is_empty() {
+            return;
+        }
+        let cur = self.sel_row();
+        let next = clamp(cur as isize + delta, rows.len());
+        if next != cur {
             self.chat_back = 0;
             self.sess_back = 0;
             self.hist_back = 0;
             self.hist_sel = None;
             self.viewed = None;
+            self.sel = rows[next].0;
+            self.sub_sel = rows[next].1.clone();
         }
-        self.sel = next;
     }
 }
 
@@ -628,10 +711,13 @@ mod tests {
     /// only at the agents-pane segment, not the chat/session text on the row.
     fn card_line_of(lines: &[String], sub: &str) -> Option<usize> {
         // Only the agents-pane segment of the line (the first 60 cells at the
-        // 120-wide test size), not the chat/session text sharing the row.
+        // 120-wide test size; 80 at 200), not the chat/session text sharing
+        // the row.
+        let w = lines.first().map(|l| l.chars().count()).unwrap_or(60);
+        let seg = if w >= 200 { 84 } else { 60 };
         lines
             .iter()
-            .position(|l| l.chars().take(60).collect::<String>().contains(sub))
+            .position(|l| l.chars().take(seg).collect::<String>().contains(sub))
     }
 
     /// Whether `placements` has `name`'s picture at (col, row) in a cols x rows block.
@@ -1247,6 +1333,56 @@ mod tests {
         let m0 = col_of("muse-ember").expect("muse model missing");
         let m1 = col_of("claude-haiku").expect("claude model missing");
         assert_eq!(m0, m1, "model starts differ: {m0} vs {m1}");
+    }
+
+    #[test]
+    fn down_enters_sub_rows_and_shows_their_chat() {
+        use crate::model::Sub;
+        use std::rc::Rc;
+        let rec = |text: &str| Record {
+            time: None,
+            role: "assistant".into(),
+            text: text.into(),
+        };
+        let mut app = board_app();
+        let mut sub = Sub {
+            name: "Helper".into(),
+            state: State::Working,
+            model: "muse-ember-1.1".into(),
+            subs: Vec::new(),
+            session: Session::default(),
+        };
+        sub.session.path = "/t/Helper.jsonl".into();
+        sub.session.records = Rc::new(vec![rec("sub says hi")]);
+        app.agents[0].subs = vec![sub];
+        // Down from the first card selects its subagent; chat follows.
+        app.move_sel(0, 1);
+        assert_eq!(app.sel, 0);
+        assert_eq!(app.sub_sel.as_deref(), Some("/t/Helper.jsonl"));
+        assert_eq!(app.conversation().records[0].text, "sub says hi");
+        // Down again moves to the next agent's card.
+        app.move_sel(0, 1);
+        assert_eq!(app.sel, 1);
+        assert!(app.sub_sel.is_none());
+        // Up returns to the subagent row.
+        app.move_sel(0, -1);
+        assert_eq!(app.sel, 0);
+        assert_eq!(app.sub_sel.as_deref(), Some("/t/Helper.jsonl"));
+        // Up again returns to the parent card.
+        app.move_sel(0, -1);
+        assert!(app.sub_sel.is_none());
+        // The sub row renders with its model and name.
+        app.move_sel(0, 1);
+        let lines = render(&mut app, 200, 40);
+        assert!(
+            card_line_of(&lines, "Helper").is_some(),
+            "sub row not drawn: {:?}",
+            lines.iter().take(12).collect::<Vec<_>>()
+        );
+        assert!(
+            card_line_of(&lines, "muse-ember-1.1").is_some(),
+            "sub model not drawn on its row"
+        );
     }
 
     #[test]

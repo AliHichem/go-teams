@@ -547,12 +547,26 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
     }
     let sel_item = seq
         .iter()
-        .position(|it| matches!(it, Item::Card { idx, .. } if *idx == app.sel))
-        .unwrap_or(0);
+        .position(|it| match it {
+            Item::Card { idx, .. } => *idx == app.sel && app.sub_sel.is_none(),
+            Item::Sub { agent, name, .. } => {
+                *agent == app.sel
+                    && app
+                        .sub_sel
+                        .as_deref()
+                        .is_some_and(|p| p.ends_with(&format!("/{}.jsonl", name)))
+            }
+            Item::Header { .. } => false,
+        })
+        .unwrap_or_else(|| {
+            seq.iter()
+                .position(|it| matches!(it, Item::Card { idx, .. } if *idx == app.sel))
+                .unwrap_or(0)
+        });
     // Window whole items upward from the selection so it stays visible.
     let view_h = area.height as i32;
     let mut start_idx = sel_item;
-    let mut fit_h = CARD_H;
+    let mut fit_h = seq[sel_item.min(seq.len().saturating_sub(1))].height();
     for idx in (0..sel_item).rev() {
         let ih = seq[idx].height();
         if fit_h + ih > view_h {
@@ -605,7 +619,13 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 // area.right()-MODEL_COL_W-1), so one invisible table spans
                 // cards and subs. Blue marks subagents.
                 let model = short_model(model);
-                let style = if *state == State::Done {
+                let selected_sub = app
+                    .sub_sel
+                    .as_deref()
+                    .is_some_and(|p| p.ends_with(&format!("/{}.jsonl", name)));
+                let style = if selected_sub {
+                    app.styles.selected_title()
+                } else if *state == State::Done {
                     app.styles.dim()
                 } else {
                     app.styles.fg(12)
@@ -1335,8 +1355,15 @@ fn chat_header(app: &App) -> Line<'static> {
         return Line::from(Span::styled("CONVERSATION", app.styles.title()));
     }
     let ag = &app.agents[app.sel];
+    let who = match &app.sub_sel {
+        Some(p) => match App::find_sub_pub(&ag.subs, p) {
+            Some(s) => format!("{} / {}", ag.name, s.name),
+            None => ag.name.clone(),
+        },
+        None => ag.name.clone(),
+    };
     let mut spans = vec![
-        Span::styled(format!("CONVERSATION: {}", ag.name), app.styles.title()),
+        Span::styled(format!("CONVERSATION: {who}"), app.styles.title()),
         Span::raw(" <-> team"),
     ];
     if app.chat_back > 0 {
