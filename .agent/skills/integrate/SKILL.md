@@ -4,7 +4,7 @@ description: Master only. Merge committed work from every worktree (jon, lili, a
 ---
 # Integrate worktrees (master only)
 
-Run only from `/app/go-teams.workspace/go-teams` on `master`. Never push. The script merges locally; pushing stays a user step.
+Run only from `/app/go-teams/master` on `master`. Never push. The script merges locally; pushing stays a user step.
 
 ## Steps
 1. Dry run: `just integrate`. Read the plan. Touches nothing.
