@@ -40,6 +40,11 @@ pub struct Session {
     pub path: String,
     /// Session ID from the header record.
     pub id: String,
+    /// Parent transcript path from the header record; empty for a top-level
+    /// session. Subagents carry the path of the session that spawned them.
+    pub parent_session: String,
+    /// True once a `session_exit` custom record ends the transcript.
+    pub exited: bool,
     /// Worktree the session ran in, from the header record.
     pub cwd: String,
     /// Latest title record; empty if none.
@@ -62,6 +67,8 @@ pub struct Session {
 struct Wire {
     #[serde(rename = "type", default)]
     kind: String,
+    #[serde(rename = "parentSession", default)]
+    parent_session: Option<String>,
     title: Option<String>,
     id: Option<String>,
     timestamp: Option<String>,
@@ -91,6 +98,8 @@ struct WireMessage {
 /// transcript is truncated or replaced.
 pub struct Reader {
     pub id: String,
+    pub parent_session: String,
+    pub exited: bool,
     pub cwd: String,
     pub title: String,
     pub model: String,
@@ -106,6 +115,8 @@ impl Reader {
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
         Reader {
             id: String::new(),
+            parent_session: String::new(),
+            exited: false,
             cwd: String::new(),
             title: String::new(),
             model: String::new(),
@@ -128,6 +139,8 @@ impl Reader {
         let lines = self.t.read_new()?;
         if self.t.restarted() {
             self.last = Turn::default();
+            self.parent_session.clear();
+            self.exited = false;
             self.title.clear();
             self.model.clear();
             self.model_tokens.clear();
@@ -147,6 +160,7 @@ impl Reader {
             match w.kind.as_str() {
                 "session" => {
                     self.id = w.id.unwrap_or_default();
+                    self.parent_session = w.parent_session.unwrap_or_default();
                     self.cwd = w.cwd.unwrap_or_default();
                     self.started = ts;
                 }
@@ -172,6 +186,9 @@ impl Reader {
                         self.last = Turn { role: role.clone(), tool_calls: tools };
                     }
                     append_record(&mut recs, ts, role, text);
+                }
+                "custom" if w.custom_type.as_deref() == Some("session_exit") => {
+                    self.exited = true;
                 }
                 "custom_message" => {
                     if let Some(Value::String(s)) = w.content {
@@ -354,6 +371,8 @@ pub fn load(path: &Path) -> io::Result<Session> {
     Ok(Session {
         path: path.to_string_lossy().into_owned(),
         id: r.id,
+        parent_session: r.parent_session,
+        exited: r.exited,
         cwd: r.cwd,
         title: r.title,
         model: r.model,

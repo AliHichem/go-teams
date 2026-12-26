@@ -21,9 +21,15 @@ Fields per entry:
 - `status`: always `running` in observed data. It means the process is alive, not busy. Observed `lastActivity` was over 22h old on a `running` session. Working/waiting is derived from the transcript via `src/status.rs`.
 - `lastActivity`: epoch milliseconds
 - `title`: nullable
-- `agents`: subagents. Always empty in observed data.
+- `agents`: subagents. Always empty in observed data (omp v19.8.12); subagents are tracked from disk instead, below.
 
 Process command lines look like `omp --restore <sessionFile>`. One `omp` process ran without `--restore`.
+
+## Subagent transcripts (live input, on disk)
+- A subagent runs inside its parent's process: no separate `/proc` entry and no `agents` entry. omp writes its transcript to `<parent-session-stem>/<Name>.jsonl` beside the parent's file (e.g. `.../<ts>_<id>/ProbeSubagentDisk.jsonl`), with `parentSession` set to the parent transcript path in the `session` header and `forkTrigger: "task"`. Nested subagents nest the same way.
+- A finished subagent's transcript ends on its final assistant message; a `session_exit` custom record appears only on dispose/abort, not on normal completion (verified 2026-12-26 with `TestSubagentSleep`/`PaneCheckSub`, which ended `waiting` until this was fixed). So `Done` = `session_exit` seen or newest turn is a finished assistant reply; a follow-up message appends a user record and wakes it. Anything else uses `status::classify`.
+- A sibling `changes.jsonl` (edit log, `type: "change"` records, agent `Main`) shares the directory but has no `parentSession` header; it is excluded by requiring the header (and by name in `src/subagents.rs`).
+- Peers-check 2026-12-26: this session's live `ProbeSubagentDisk` (spawned mid-task, model call failed) appeared on disk while running with no `session_exit`, and gained `session_exit` (reason `dispose`) only after the failure left it idle — abnormal ends get the marker, normal completions do not.
 
 ## Checked and ruled out as a registry
 - `~/.omp/agent/agent.db`: no session registry. Tables: `auth_*`, `cache`, `client_usage`, `clients`, `command_usage`, `hint_usage`, `meta`, `model_perf`, `model_usage`, `notice_claims`, `settings`, `usage_history`, `user_secrets`, `schema_version`. `cache` holds only `session:sticky:*` and `usage_cache:*` keys (credential routing, usage reports).

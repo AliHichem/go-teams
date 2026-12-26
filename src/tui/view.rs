@@ -1,5 +1,6 @@
 //! Rendering. The board view: a top bar, the agents pane (each agent a
-//! selectable card, the selected one's title in green), one bordered
+//! selectable card, the selected one's title in green, with each agent's
+//! subagents as a subtree under its card), one bordered
 //! session pane (the worktree's earlier sessions on the left and the session's
 //! details on the right of a rule in its top band, the conversation below the
 //! rule), plus a full-width TIMELINE pane underneath with one lane per agent
@@ -291,7 +292,24 @@ fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
     // Box insets top and bottom, plus the title row.
     const CHROME_H: i32 = 2 * BOX_PAD_Y as i32 + 1;
     if width < STACK_BELOW {
-        let cards_h = CARD_H * app.agents.len() as i32 + CHROME_H;
+        fn sub_count(subs: &[crate::model::Sub], show: bool) -> i32 {
+            subs.iter()
+                .map(|s| {
+                    let here = if show || matches!(s.state, State::Working | State::Waiting) {
+                        1
+                    } else {
+                        0
+                    };
+                    here + sub_count(&s.subs, show)
+                })
+                .sum()
+        }
+        let extra: i32 = app
+            .agents
+            .iter()
+            .map(|a| sub_count(&a.subs, app.show_inactive))
+            .sum();
+        let cards_h = CARD_H * app.agents.len() as i32 + extra + CHROME_H;
         return (width, cards_h.min(h / 2).max(CHROME_H + 1));
     }
     (AGENTS_W.min(width / 2), h)
@@ -383,13 +401,41 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
             last_in_group: bool,
             tree_root: bool,
         },
+        /// One subagent row under its agent's card; `depth` indents it.
+        Sub {
+            agent: usize,
+            name: String,
+            state: State,
+            depth: usize,
+        },
     }
     impl Item {
         fn height(&self) -> i32 {
             match self {
-                Item::Header { .. } => 1,
+                Item::Header { .. } | Item::Sub { .. } => 1,
                 Item::Card { .. } => CARD_H,
             }
+        }
+    }
+    /// Appends an agent's subagents (flattened) after its card, so windowed
+    /// whole items below keep them under their card.
+    fn push_subs(
+        seq: &mut Vec<Item>,
+        agent: usize,
+        subs: &[crate::model::Sub],
+        depth: usize,
+        show_inactive: bool,
+    ) {
+        for s in subs {
+            if visible_sub(s, show_inactive) {
+                seq.push(Item::Sub {
+                    agent,
+                    name: s.name.clone(),
+                    state: s.state,
+                    depth,
+                });
+            }
+            push_subs(seq, agent, &s.subs, depth + 1, show_inactive);
         }
     }
     // Group by parent directory when at least two agents share a parent at
@@ -454,6 +500,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: false,
                     tree_root: true,
                 });
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
                 for (k, &kid) in kids.iter().enumerate() {
                     seq.push(Item::Card {
                         idx: kid,
@@ -461,6 +508,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                         last_in_group: k + 1 == kids.len(),
                         tree_root: false,
                     });
+                    push_subs(&mut seq, kid, &app.agents[kid].subs, 0, app.show_inactive);
                 }
                 continue;
             }
@@ -479,13 +527,17 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: last_of[&p] == idx,
                     tree_root: false,
                 });
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
             }
-            None => seq.push(Item::Card {
-                idx,
-                grouped: false,
-                last_in_group: false,
-                tree_root: false,
-            }),
+            None => {
+                seq.push(Item::Card {
+                    idx,
+                    grouped: false,
+                    last_in_group: false,
+                    tree_root: false,
+                });
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
+            }
         }
     }
     let sel_item = seq
@@ -530,6 +582,31 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     ),
                 ]);
                 draw_line(frame, rect(area.x as i32, y, area.width as i32, 1), line);
+            }
+            Item::Sub {
+                agent,
+                name,
+                state,
+                depth,
+            } => {
+                let badge_text = badge(*state);
+                let text = format!(
+                    "{}{} {}",
+                    "  ".repeat(*depth),
+                    badge_text,
+                    name
+                );
+                let style = if *state == State::Done {
+                    app.styles.dim()
+                } else {
+                    app.styles.bold()
+                };
+                let _ = agent;
+                draw_line(
+                    frame,
+                    rect(area.x as i32 + AVATAR_COLS as i32 + 1, y, area.width as i32, 1),
+                    Line::from(Span::styled(clip(&text, area.width as i32), style)),
+                );
             }
             Item::Card {
                 idx,
@@ -633,6 +710,13 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
         y += ih;
     }
     (imgs, cards_before, visible_cards)
+}
+
+/// Whether a subagent's row shows: always for working/waiting, for
+/// done/idle only when `show_inactive` is on. Children of a hidden row
+/// still show at their own depth when active.
+fn visible_sub(s: &crate::model::Sub, show: bool) -> bool {
+    show || matches!(s.state, State::Working | State::Waiting)
 }
 
 /// Column width of the timeline lane labels (worktree dir names).
@@ -1073,8 +1157,13 @@ fn badge(s: State) -> String {
         State::Working => "●",
         State::Waiting => "◆",
         State::Idle => "○",
+        State::Done => "✓",
     };
-    format!("[{icon} {}]", s.as_str().to_uppercase())
+    let label = match s {
+        State::Done => "DONE",
+        _ => return format!("[{icon} {}]", s.as_str().to_uppercase()),
+    };
+    format!("[{icon} {label}]")
 }
 
 /// Green when working, amber when waiting, grey otherwise.
@@ -1082,6 +1171,7 @@ fn badge_style(app: &App, s: State) -> Style {
     match s {
         State::Working => app.styles.fg(2),
         State::Waiting => app.styles.fg(3),
+        State::Done => app.styles.fg(6),
         State::Idle => app.styles.dim(),
     }
 }

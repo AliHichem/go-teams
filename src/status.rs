@@ -17,6 +17,8 @@ pub enum State {
     Waiting,
     /// No transcript, or nothing written for STALE_AFTER.
     Idle,
+    /// A subagent whose transcript has a session_exit record.
+    Done,
 }
 
 impl State {
@@ -25,6 +27,7 @@ impl State {
             State::Working => "working",
             State::Waiting => "waiting",
             State::Idle => "idle",
+            State::Done => "done",
         }
     }
 }

@@ -24,6 +24,8 @@ pub struct Agent {
     pub state: State,
     /// Transcript the conversation comes from; default when the process has none.
     pub session: Session,
+    /// Subagents spawned by this session, in spawn order.
+    pub subs: Vec<Sub>,
     /// Git checkout the cwd is in; None outside git.
     pub checkout: Option<Checkout>,
 }
@@ -43,6 +45,49 @@ impl Agent {
     /// agent's own root when it is in the master. None outside git.
     pub fn master(&self) -> Option<&str> {
         self.checkout.as_ref().map(|c| c.main.as_str())
+    }
+}
+
+/// One subagent of an [`Agent`]: a child session omp ran inside the parent
+/// process. Its state is derived from its own transcript like an agent's,
+/// except an exited transcript is [`State::Done`].
+#[derive(Debug, Clone)]
+pub struct Sub {
+    /// Spawn name from the task (the transcript file's stem).
+    pub name: String,
+    pub state: State,
+    /// Model of the subagent's newest assistant message; empty if none yet.
+    pub model: String,
+    /// Subagents this subagent spawned, in spawn order.
+    pub subs: Vec<Sub>,
+    /// Transcript the activity comes from.
+    pub session: Session,
+}
+
+/// One agent per live process, in the order given. State is derived from each
+/// transcript's newest turn as of `now`. `subs` maps every subagent
+/// transcript by path; `tree` links them under their agents.
+pub fn fold_with(
+    live: &[LiveSession],
+    subs: &std::collections::HashMap<String, Session>,
+    now: SystemTime,
+) -> Vec<Agent> {
+    let mut agents = fold(live, now);
+    for ag in &mut agents {
+        ag.subs = tree(&ag.session, subs, now);
+    }
+    agents
+}
+
+/// A subagent's state: `Done` once it has exited or its newest turn is a
+/// finished assistant reply (it has returned to its parent; a follow-up
+/// message to it appends a user record and wakes it again), else the usual
+/// classification from its newest turn.
+pub fn sub_state(s: &Session, now: SystemTime) -> State {
+    if s.exited || (s.last.role == "assistant" && !s.last.tool_calls) {
+        State::Done
+    } else {
+        status::classify(&s.last, s.modified, now)
     }
 }
 
@@ -66,6 +111,7 @@ pub fn fold(live: &[LiveSession], now: SystemTime) -> Vec<Agent> {
                 model: s.model.clone(),
                 state: status::classify(&s.last, s.modified, now),
                 session: s.clone(),
+                subs: Vec::new(),
                 checkout: checkout::of(Path::new(&ls.process.cwd)),
             }
         })
@@ -91,6 +137,45 @@ fn assign_names(agents: &mut [Agent]) {
     for (a, name) in agents.iter_mut().zip(chosen) {
         a.name = name.unwrap_or_default();
     }
+}
+
+/// Builds the transcript's subagent tree from `sessions`, keyed by path. A
+/// transcript only joins the tree when its header's `parentSession` names
+/// the transcript it hangs under, so `changes.jsonl` logs stay out. Cycles
+/// cannot form because a subagent's path lives under its parent's stem.
+pub fn tree(root: &Session, sessions: &std::collections::HashMap<String, Session>, now: SystemTime) -> Vec<Sub> {
+    fn build(path: &str, sessions: &std::collections::HashMap<String, Session>, now: SystemTime, seen: &mut std::collections::HashSet<String>) -> Vec<Sub> {
+        let children: Vec<String> = sessions
+            .keys()
+            .filter(|p| sessions[*p].parent_session == path && seen.insert((*p).clone()))
+            .cloned()
+            .collect();
+        let mut subs: Vec<Sub> = Vec::new();
+        for p in &children {
+            let s = &sessions[p];
+            // Spawn order is transcript start; file name breaks ties.
+            subs.push(Sub {
+                name: Path::new(p)
+                    .file_stem()
+                    .map(|x| x.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                state: sub_state(s, now),
+                model: s.model.clone(),
+                subs: build(p, sessions, now, seen),
+                session: s.clone(),
+            });
+        }
+        subs.sort_by(|a, b| {
+            a.session
+                .started
+                .cmp(&b.session.started)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        subs
+    }
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(root.path.clone());
+    build(&root.path, sessions, now, &mut seen)
 }
 
 fn label(a: &Agent, level: usize) -> String {
@@ -123,8 +208,62 @@ mod tests {
             model: String::new(),
             state: State::Idle,
             session: Default::default(),
+            subs: Vec::new(),
             checkout: None,
         }
+    }
+
+    fn session(path: &str, parent: &str, exited: bool) -> Session {
+        Session {
+            path: path.into(),
+            parent_session: parent.into(),
+            exited,
+            last: crate::sessions::Turn {
+                role: "assistant".into(),
+                tool_calls: true,
+            },
+            modified: Some(SystemTime::now()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn finished_assistant_turn_is_done() {
+        let mut s = session("/s/x.jsonl", "/s/p.jsonl", false);
+        s.last = crate::sessions::Turn {
+            role: "assistant".into(),
+            tool_calls: false,
+        };
+        assert_eq!(sub_state(&s, SystemTime::now()), State::Done);
+        s.last.tool_calls = true;
+        assert_eq!(sub_state(&s, SystemTime::now()), State::Working);
+    }
+
+    #[test]
+    fn tree_links_only_by_parent_header() {
+        let root = session("/s/root.jsonl", "", false);
+        let mut map = std::collections::HashMap::new();
+        map.insert("/s/root/A.jsonl".into(), session("/s/root/A.jsonl", "/s/root.jsonl", true));
+        map.insert(
+            "/s/root/B.jsonl".into(),
+            session("/s/root/B.jsonl", "/s/root.jsonl", false),
+        );
+        map.insert(
+            "/s/root/A/C.jsonl".into(),
+            session("/s/root/A/C.jsonl", "/s/root/A.jsonl", false),
+        );
+        map.insert(
+            "/s/root/changes.jsonl".into(),
+            session("/s/root/changes.jsonl", "", false),
+        );
+        let subs = tree(&root, &map, SystemTime::now());
+        assert_eq!(subs.len(), 2);
+        assert_eq!(subs[0].name, "A");
+        assert_eq!(subs[0].state, State::Done);
+        assert_eq!(subs[0].subs.len(), 1);
+        assert_eq!(subs[0].subs[0].name, "C");
+        assert_eq!(subs[1].name, "B");
+        assert_eq!(subs[1].state, State::Working);
     }
 
     #[test]

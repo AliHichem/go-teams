@@ -37,11 +37,11 @@ const AGENTS_W: i32 = 72;
 const SESSION_W: i32 = 36;
 /// Earlier sessions shown in the selector; the rest scroll.
 const HIST_VISIBLE: usize = 5;
-const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [t] Tools  [q] Quit";
-const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Pane  [c/esc] Agents  [t] Tools  [q] Quit";
-const HINTS_HISTORY: &str = "[^/v] Scroll list  [{ }] Select  [Tab] Switch Pane  [esc] Agents  [q] Quit";
-const HINTS_SESSION: &str = "[^/v] Scroll  [Tab] Switch Pane  [esc] Agents  [q] Quit";
-const HINTS_TIMELINE: &str = "[^/v] Navigate  [Tab] Switch Pane  [q] Quit";
+const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [t] Tools  [a] Inactive subs  [q] Quit";
+const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Pane  [c/esc] Agents  [t] Tools  [a] Inactive subs  [q] Quit";
+const HINTS_HISTORY: &str = "[^/v] Scroll list  [{ }] Select  [Tab] Switch Pane  [esc] Agents  [a] Inactive subs  [q] Quit";
+const HINTS_SESSION: &str = "[^/v] Scroll  [Tab] Switch Pane  [esc] Agents  [a] Inactive subs  [q] Quit";
+const HINTS_TIMELINE: &str = "[^/v] Navigate  [Tab] Switch Pane  [a] Inactive subs  [q] Quit";
 
 /// Whether styled output (colour, bold, reverse) is emitted, given NO_COLOR
 /// and TERM. The Go tool overrides termenv's CI-forced Ascii profile; ratatui
@@ -250,6 +250,9 @@ pub struct App {
     labels: HashMap<String, String>,
     /// Whether the chat shows tool results (toggled by `t`).
     show_tools: bool,
+    /// Whether inactive (done/idle) subagents show in the agents pane
+    /// (toggled by `a`); off by default so a busy session stays readable.
+    show_inactive: bool,
     /// Generated pictures, cached by dir name; grows as new agents appear.
     pics: Vec<Avatar>,
     id_base: u32,
@@ -278,6 +281,7 @@ impl App {
             viewed: None,
             labels: HashMap::new(),
             show_tools: false,
+            show_inactive: false,
             pics: Vec::new(),
             id_base: avatar::id_base(),
             kitty: kitty::use_kitty(),
@@ -297,7 +301,13 @@ impl App {
             Ok(()) => self.err = None,
             Err(e) => self.err = Some(e.to_string()),
         }
-        self.agents = model::fold(self.feed.live(), SystemTime::now());
+        let now = SystemTime::now();
+        let mut agents = model::fold(self.feed.live(), now);
+        let subs = self.feed.subs().clone();
+        for ag in &mut agents {
+            ag.subs = model::tree(&ag.session, &subs, now);
+        }
+        self.agents = agents;
         self.sel = clamp(self.sel as isize, self.agents.len());
         self.earlier = match self.agents.get(self.sel) {
             Some(ag) => sessions::earlier(&self.sessions_root, &ag.cwd, &ag.session.path),
@@ -362,6 +372,7 @@ impl App {
             }
             KeyCode::Esc if plain => self.focus = Focus::Agents,
             KeyCode::Char('t') if plain => self.show_tools = !self.show_tools,
+            KeyCode::Char('a') if plain => self.show_inactive = !self.show_inactive,
             KeyCode::Up if plain => self.up_or_scroll(),
             KeyCode::Char('k') if plain => self.up_or_scroll(),
             KeyCode::Down if plain => self.down_or_scroll(),
@@ -558,6 +569,7 @@ mod tests {
             model: String::new(),
             state,
             session: Session::default(),
+            subs: Vec::new(),
             checkout: None,
         }
     }
@@ -1201,6 +1213,37 @@ mod tests {
         // …and q and ctrl+c quit.
         assert!(press(&mut app, KeyCode::Char('q')));
         assert!(app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+    }
+
+    #[test]
+    fn a_toggles_inactive_subagents() {
+        use crate::model::Sub;
+        let mut app = board_app();
+        let sub = |name: &str, state: State| Sub {
+            name: name.into(),
+            state,
+            model: String::new(),
+            subs: Vec::new(),
+            session: Session::default(),
+        };
+        app.agents[0].subs = vec![
+            sub("LiveSub", State::Working),
+            sub("DoneSub", State::Done),
+            sub("IdleSub", State::Idle),
+        ];
+        // Off by default: only the working subagent shows.
+        let lines = render(&mut app, 120, 40);
+        assert!(card_line_of(&lines, "LiveSub").is_some());
+        assert!(card_line_of(&lines, "DoneSub").is_none());
+        assert!(card_line_of(&lines, "IdleSub").is_none());
+        // `a` shows the inactive ones, pressing again hides them.
+        assert!(!app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)));
+        let lines = render(&mut app, 120, 40);
+        assert!(card_line_of(&lines, "DoneSub").is_some());
+        assert!(card_line_of(&lines, "IdleSub").is_some());
+        assert!(!app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)));
+        let lines = render(&mut app, 120, 40);
+        assert!(card_line_of(&lines, "DoneSub").is_none());
     }
 
     #[test]
