@@ -61,7 +61,111 @@ const MODEL_COL_W: i32 = 18;
 /// Renders the app's current view into `frame` and returns the avatar
 /// placements of the frame.
 pub(super) fn render(app: &App, frame: &mut Frame) -> Vec<Placement> {
-    board_view(app, frame)
+    let imgs = board_view(app, frame);
+    dim_unfocused(app, frame);
+    imgs
+}
+
+/// The four big sections and which focus belongs to each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Agents,
+    Conversation,
+    Stats,
+    Timeline,
+}
+
+impl Section {
+    fn of(focus: Focus) -> Section {
+        match focus {
+            Focus::Agents => Section::Agents,
+            Focus::Chat | Focus::History | Focus::Session => Section::Conversation,
+            Focus::Timeline => Section::Timeline,
+        }
+    }
+}
+
+/// How much of a section's colour the unfocused dim keeps (25%).
+const DIM_KEEP: u8 = 64;
+
+/// Fades a colour toward black by scaling to `DIM_KEEP`%, following
+/// mveek's `fade_color`: RGB foregrounds are scaled; named, indexed and
+/// `Reset` colours are returned unchanged — the terminal maps them through
+/// its own palette, so remapping them to fixed values would shift hues.
+/// Unfocused cells also get `Modifier::DIM` (SGR-2), which the terminal
+/// applies itself. Backgrounds fade the same way when they are RGB.
+fn dim_color(c: ratatui::style::Color) -> ratatui::style::Color {
+    use ratatui::style::Color::*;
+    match c {
+        Rgb(r, g, b) => {
+            let s = |v: u8| ((v as u16 * DIM_KEEP as u16) / 255) as u8;
+            Rgb(s(r), s(g), s(b))
+        }
+        other => other,
+    }
+}
+
+/// Dims every cell of `area`: RGB colours scale toward black, and every
+/// cell gets `Modifier::DIM` so the terminal faints indexed/named colours
+/// itself without hue shifts.
+fn dim_rect(frame: &mut Frame, area: Rect) {
+    let buf = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_fg(dim_color(cell.fg));
+            cell.set_bg(dim_color(cell.bg));
+                cell.modifier.insert(ratatui::style::Modifier::DIM);
+            }
+        }
+    }
+}
+
+/// Dims the three unfocused sections (RGB scaled, `DIM` modifier), leaving
+/// the focused section (and the hints/error lines) untouched. Stats has
+/// no focus of its own, so it dims whenever any other section is focused.
+fn dim_unfocused(app: &App, frame: &mut Frame) {
+    let area = frame.area();
+    let width = area.width as i32;
+    let height = area.height as i32;
+    if width == 0 || height == 0 {
+        return;
+    }
+    let err_h = if app.err.is_some() { 1 } else { 0 };
+    let tl_h = timeline_height(app, height);
+    let body_h = (height - 1 - err_h - tl_h).max(6);
+    let (agent_w, agents_h) = agents_pane(app, width, body_h);
+    let stats_w = if width >= STACK_BELOW {
+        agent_w
+    } else if width >= 64 {
+        (width / 4).clamp(24, 36)
+    } else {
+        0
+    };
+    let focused = Section::of(app.focus);
+    let stacked = width < STACK_BELOW;
+    let agents_rect = if stacked {
+        rect(0, 0, width, agents_h)
+    } else {
+        rect(0, 0, agent_w, body_h)
+    };
+    let conv_rect = if stacked {
+        rect(0, agents_h, width, body_h - agents_h)
+    } else {
+        rect(agent_w, 0, width - agent_w, body_h)
+    };
+    let stats_rect = rect(0, body_h, stats_w, tl_h);
+    let tl_rect = rect(stats_w, body_h, width - stats_w, tl_h);
+    for (sec, r) in [
+        (Section::Agents, agents_rect),
+        (Section::Conversation, conv_rect),
+        (Section::Stats, stats_rect),
+        (Section::Timeline, tl_rect),
+    ] {
+        if sec != focused && r.width > 0 && r.height > 0 {
+            dim_rect(frame, r);
+        }
+    }
 }
 
 /// The border style for a pane: highlighted while it has keyboard focus.

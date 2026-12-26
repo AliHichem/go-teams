@@ -1099,6 +1099,9 @@ mod tests {
         app.agents[1].session.started = Some(dt(now - Duration::from_secs(500)));
         app.agents[1].session.modified = Some(now - Duration::from_secs(400));
         app.agents[1].session.records = std::rc::Rc::new(vec![rec(450, "user")]);
+        // Focus the timeline so it is not dimmed to 25% by the unfocused
+        // section post-pass.
+        app.focus = Focus::Timeline;
         let lines = render(&mut app, 120, 40);
         assert!(
             lines.iter().any(|l| l.contains("TIMELINE")),
@@ -1333,6 +1336,46 @@ mod tests {
         let m0 = col_of("muse-ember").expect("muse model missing");
         let m1 = col_of("claude-haiku").expect("claude model missing");
         assert_eq!(m0, m1, "model starts differ: {m0} vs {m1}");
+    }
+
+    #[test]
+    fn unfocused_sections_dim_to_quarter_brightness() {
+        use ratatui::style::Color::*;
+        use std::time::{Duration, SystemTime};
+        let mut app = board_app();
+        let now = SystemTime::now();
+        let fixed = chrono::FixedOffset::east_opt(0).unwrap();
+        let dt = |t: SystemTime| chrono::DateTime::<chrono::Utc>::from(t).with_timezone(&fixed);
+        app.agents[0].session.started = Some(dt(now - Duration::from_secs(600)));
+        app.agents[0].session.modified = Some(now - Duration::from_secs(60));
+        app.agents[0].session.records = std::rc::Rc::new(vec![Record {
+            time: Some(dt(now - Duration::from_secs(120))),
+            role: "user".into(),
+            text: "x".into(),
+        }]);
+        // Agents focused (default): the conversation section's selected
+        // title keeps its colour, the agents' title does too; check the
+        // stats/timeline dim instead via a focused cell colour: the
+        // timeline lane fill (indexed sender colour) must darken while
+        // Agents is focused and stay put when Timeline is focused.
+        // Dimmed: the fill is the sender colour scaled to 25% in RGB, hue
+        // preserved (red channel still dominant for an orange sender).
+        let want = crate::tui::view::sender_colour("mveek");
+        let is_dimmed_fill = |app: &mut App| -> bool {
+            use ratatui::style::Modifier;
+            let buf = render_buffer(app, 120, 40);
+            // mveek model: indexed hues are kept, the cell gains DIM.
+            // Dimmed = a timeline fill cell carries DIM; undimmed = a fill
+            // cell of the sender colour without DIM.
+            let dimmed = (0..40u16).flat_map(|y| (0..120u16).map(move |x| (x, y))).any(|(x, y)| {
+                buf.cell((x, y))
+                    .is_some_and(|c| c.modifier.contains(Modifier::DIM) && matches!(c.style().bg, Some(Indexed(i)) if i == want))
+            });
+            dimmed
+        };
+        assert!(is_dimmed_fill(&mut app), "timeline fill not dimmed (hue lost?) while Agents focused");
+        app.focus = Focus::Timeline;
+        assert!(!is_dimmed_fill(&mut app), "timeline fill dimmed while Timeline focused");
     }
 
     #[test]
