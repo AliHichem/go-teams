@@ -783,6 +783,39 @@ mod tests {
     }
 
     #[test]
+    fn subagents_render_as_a_tree() {
+        use crate::model::Sub;
+        let sub = |name: &str, subs: Vec<Sub>| Sub {
+            name: name.into(),
+            state: State::Working,
+            model: String::new(),
+            subs,
+            session: Session::default(),
+        };
+        let mut app = board_app();
+        app.agents[0].subs = vec![
+            sub("AlphaSub", vec![sub("AlphaChild", Vec::new())]),
+            sub("BetaSub", Vec::new()),
+        ];
+        let lines = render(&mut app, 200, 40);
+        let line = |name: &str| {
+            let i = card_line_of(&lines, name).unwrap_or_else(|| panic!("{name} row: {lines:?}"));
+            &lines[i]
+        };
+        let line_a = line("AlphaSub").clone();
+        let line_child = line("AlphaChild").clone();
+        let line_b = line("BetaSub").clone();
+        // Non-last siblings branch with ┣, the last with ┗; the child's row
+        // keeps the level-0 rule running past AlphaSub.
+        assert!(line_a.contains('┣'), "{line_a}");
+        assert!(line_b.contains('┗'), "{line_b}");
+        assert!(line_child.contains('┃'), "{line_child}");
+        assert!(line_child.contains('┗'), "{line_child}");
+        // The branch stub leads into the mini avatar, before the name.
+        assert!(line_a.find('┣').unwrap() < line_a.find("AlphaSub").unwrap());
+    }
+
+    #[test]
     fn vendor_icon_sits_before_the_name() {
         let mut app = board_app();
         app.agents[0].kind = crate::source::Kind::Claude;

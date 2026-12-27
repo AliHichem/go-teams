@@ -510,12 +510,17 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
             tree_root: bool,
         },
         /// One subagent row under its agent's card; `depth` indents it.
+        /// `last` marks the last visible sibling, `ancestors_last[l]` the
+        /// same for the ancestor at level `l` — together they draw the
+        /// tree rule and branch stub like the worktree groups.
         Sub {
             agent: usize,
             name: String,
             state: State,
             model: String,
             depth: usize,
+            last: bool,
+            ancestors_last: Vec<bool>,
         },
     }
     impl Item {
@@ -527,25 +532,45 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
         }
     }
     /// Appends an agent's subagents (flattened) after its card, so windowed
-    /// whole items below keep them under their card.
+    /// whole items below keep them under their card. `ancestors_last`
+    /// tracks, per depth level, whether the ancestor sub there was the
+    /// last of its visible siblings; a hidden sub still contributes its
+    /// level (its children keep their indent), continuing the rule when
+    /// a visible sibling follows it.
     fn push_subs(
         seq: &mut Vec<Item>,
         agent: usize,
         subs: &[crate::model::Sub],
         depth: usize,
         show_inactive: bool,
+        ancestors_last: &mut Vec<bool>,
     ) {
-        for s in subs {
-            if visible_sub(s, show_inactive) {
-            seq.push(Item::Sub {
-                agent,
-                name: s.name.clone(),
-                state: s.state,
-                model: s.model.clone(),
-                depth,
-            });
+        let visible_total = subs.iter().filter(|s| visible_sub(s, show_inactive)).count();
+        let mut seen_visible = 0usize;
+        for (idx, s) in subs.iter().enumerate() {
+            let vis = visible_sub(s, show_inactive);
+            let last = if vis {
+                seen_visible += 1;
+                seen_visible == visible_total
+            } else {
+                !subs[idx + 1..]
+                    .iter()
+                    .any(|s| visible_sub(s, show_inactive))
+            };
+            if vis {
+                seq.push(Item::Sub {
+                    agent,
+                    name: s.name.clone(),
+                    state: s.state,
+                    model: s.model.clone(),
+                    depth,
+                    last,
+                    ancestors_last: ancestors_last.clone(),
+                });
             }
-            push_subs(seq, agent, &s.subs, depth + 1, show_inactive);
+            ancestors_last.push(last);
+            push_subs(seq, agent, &s.subs, depth + 1, show_inactive, ancestors_last);
+            ancestors_last.pop();
         }
     }
     // Group by parent directory when at least two agents share a parent at
@@ -610,7 +635,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: false,
                     tree_root: true,
                 });
-                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive, &mut Vec::new());
                 for (k, &kid) in kids.iter().enumerate() {
                     seq.push(Item::Card {
                         idx: kid,
@@ -618,7 +643,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                         last_in_group: k + 1 == kids.len(),
                         tree_root: false,
                     });
-                    push_subs(&mut seq, kid, &app.agents[kid].subs, 0, app.show_inactive);
+                    push_subs(&mut seq, kid, &app.agents[kid].subs, 0, app.show_inactive, &mut Vec::new());
                 }
                 continue;
             }
@@ -637,7 +662,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: last_of[&p] == idx,
                     tree_root: false,
                 });
-                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive, &mut Vec::new());
             }
             None => {
                 seq.push(Item::Card {
@@ -646,7 +671,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: false,
                     tree_root: false,
                 });
-                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive, &mut Vec::new());
             }
         }
     }
@@ -715,12 +740,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 state,
                 model,
                 depth,
+                last,
+                ancestors_last,
             } => {
                 let _ = agent;
-                // Sub rows hang 2 columns past the card text start, under the
-                // parent avatar's right edge; the mini avatar (2x1) sits
-                // there, then the name. Badge and model land on the same
-                // absolute columns as the cards (badge ends at
+                // Sub rows hang past the parent avatar's right edge, clear
+                // of the worktree rule; the mini avatar (2x1) sits there,
+                // then the name. Badge and model land on the same absolute
+                // columns as the cards (badge ends at
                 // area.right()-MODEL_COL_W-1), so one invisible table spans
                 // cards and subs. Blue marks subagents.
                 let model = short_model(model);
@@ -735,7 +762,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 } else {
                     app.styles.fg(12)
                 };
-                let x0 = area.x as i32 + AVATAR_COLS as i32 + 1 + 2 * (*depth as i32);
+                let x0 = area.x as i32 + AVATAR_COLS as i32 + 3 + 2 * (*depth as i32);
                 let text_x = x0 + MINI_AVATAR_COLS as i32 + 1;
                 let avail = (area.x as i32 + area.width as i32 - text_x).max(0);
                 let right_w = (BADGE_COL_W + 1 + MODEL_COL_W)
@@ -786,6 +813,28 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 if rule_pending {
                     if let Some(cell) = frame.buffer_mut().cell_mut((area.x + 2, y as u16)) {
                         cell.set_symbol("┃");
+                        cell.set_style(app.styles.dim());
+                    }
+                }
+                // Subagent tree, like the worktree groups: a vertical rule
+                // per depth level at area.x+5+2*lvl (the mini avatar sits
+                // at +7+2*depth, just right of this row's stub), continuing
+                // while the ancestor at that level has siblings below.
+                let rule_at = |lvl: i32| area.x + 5 + 2 * lvl as u16;
+                for (lvl, anc_last) in ancestors_last.iter().enumerate() {
+                    if !anc_last {
+                        if let Some(cell) =
+                            frame.buffer_mut().cell_mut((rule_at(lvl as i32), y as u16))
+                        {
+                            cell.set_symbol("┃");
+                            cell.set_style(app.styles.dim());
+                        }
+                    }
+                }
+                let own_x = rule_at(*depth as i32);
+                for (x, sym) in [(own_x, if *last { "┗" } else { "┣" }), (own_x + 1, "━")] {
+                    if let Some(cell) = frame.buffer_mut().cell_mut((x, y as u16)) {
+                        cell.set_symbol(sym);
                         cell.set_style(app.styles.dim());
                     }
                 }

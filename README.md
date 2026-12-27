@@ -4,15 +4,9 @@ Read-only terminal UI showing every running omp session and Claude Code session 
 
 `go-teams` never writes to omp's or Claude's state, transcripts, or the process table. It only reads them.
 
-```
-9 running sessions
+![go-teams board: agent cards with vendor icons and a subagent tree (left), earlier sessions and the selected conversation (right), stats and timeline lanes below](assets/screenshot-board.webp)
 
-waiting  my-project        pid 11782  /home/you/my-project
-  key 01a2b083-2656-7125-a9ba-d18b7ee8a612
-  transcript /home/you/.omp/agent/sessions/--home-you-my-project--/…_01a2b083-….jsonl
-  2026-12-27T03:27:10Z toolResult     …
-  2026-12-27T03:27:12Z assistant      …
-```
+*The board: agent cards with vendor icons (omp/Claude) and subagents as a tree, the selected session's conversation, and stats + timeline below. Avatars and icons render as images on Kitty/Ghostty, as half-blocks elsewhere.*
 
 ## What you see
 
