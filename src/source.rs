@@ -19,12 +19,14 @@ use crate::transcript::{label_of, load_with, Earlier, Session, TranscriptReader}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Omp,
+    Claude,
 }
 
 impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Omp => "omp",
+            Kind::Claude => "claude",
         }
     }
 }
@@ -104,6 +106,62 @@ pub trait Source {
         }
     }
 
+}
+
+/// One process from a `/proc` scan: pid, working directory, argv, and its
+/// `/proc/<pid>` directory (for source-specific reads like omp's tty_nr).
+#[derive(Debug, Clone)]
+pub struct ProcInfo {
+    pub pid: u32,
+    pub cwd: String,
+    pub args: Vec<String>,
+    pub dir: std::path::PathBuf,
+}
+
+/// Lists the processes under `proc_root`, sorted by PID. Processes that
+/// exit or belong to another user during the scan are skipped; callers
+/// pick out their vendor's sessions by argv.
+pub fn procs(proc_root: &Path) -> io::Result<Vec<ProcInfo>> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(proc_root)? {
+        let e = e?;
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if !e.file_type()?.is_dir() {
+            continue;
+        }
+        let dir = e.path();
+        let raw = match std::fs::read(dir.join("cmdline")) {
+            Ok(raw) => raw,
+            Err(err) if skip(&err) => continue,
+            Err(err) => return Err(err),
+        };
+        let cwd = match std::fs::read_link(dir.join("cwd")) {
+            Ok(p) => p.to_string_lossy().into_owned(),
+            Err(err) if skip(&err) => continue,
+            Err(err) => return Err(err),
+        };
+        out.push(ProcInfo { pid, cwd, args: split_args(&raw), dir });
+    }
+    out.sort_by_key(|p| p.pid);
+    Ok(out)
+}
+
+/// Whether a /proc read failed only because the process went away or is not
+/// ours to read.
+fn skip(err: &io::Error) -> bool {
+    matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)
+}
+
+/// Splits a `/proc/<pid>/cmdline` buffer, which is NUL-terminated per argument.
+fn split_args(raw: &[u8]) -> Vec<String> {
+    let s = String::from_utf8_lossy(raw);
+    let s = s.strip_suffix('\0').unwrap_or(&s);
+    if s.is_empty() {
+        return Vec::new();
+    }
+    s.split('\0').map(str::to_string).collect()
 }
 
 /// Last path element, following Go's filepath.Base for the inputs used here.

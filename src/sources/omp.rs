@@ -19,7 +19,7 @@ use chrono::{DateTime, FixedOffset, NaiveDateTime};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::source::{base, Discovered, Kind, Source};
+use crate::source::{base, procs, Discovered, Kind, Source};
 use crate::transcript::{Parser, Reader, Record, State, TranscriptReader};
 
 /// Device major of Linux pseudo-terminals (/dev/pts/N).
@@ -123,33 +123,13 @@ impl Source for Omp {
 /// omp's terminal-to-transcript map; empty disables it.
 fn scan(proc_root: &Path, term_dir: &Path) -> io::Result<Vec<Discovered>> {
     let mut out = Vec::new();
-    for e in fs::read_dir(proc_root)? {
-        let e = e?;
-        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
-            continue;
-        };
-        if !e.file_type()?.is_dir() {
+    for p in procs(proc_root)? {
+        if !is_session(&p.args) {
             continue;
         }
-        let dir = e.path();
-        let raw = match fs::read(dir.join("cmdline")) {
-            Ok(raw) => raw,
-            Err(err) if skip(&err) => continue,
-            Err(err) => return Err(err),
-        };
-        let args = split_args(&raw);
-        if !is_session(&args) {
-            continue;
-        }
-        let cwd = match fs::read_link(dir.join("cwd")) {
-            Ok(p) => p.to_string_lossy().into_owned(),
-            Err(err) if skip(&err) => continue,
-            Err(err) => return Err(err),
-        };
-        let path = transcript_path(&dir, term_dir, &args);
-        out.push(Discovered { kind: Kind::Omp, pid, cwd, path });
+        let path = transcript_path(&p.dir, term_dir, &p.args);
+        out.push(Discovered { kind: Kind::Omp, pid: p.pid, cwd: p.cwd, path });
     }
-    out.sort_by_key(|p| p.pid);
     Ok(out)
 }
 
@@ -204,25 +184,6 @@ fn terminal_transcript(term_dir: &Path, n: i64) -> String {
         return String::new();
     }
     p.to_string()
-}
-
-/// Whether a /proc read failed only because the process went away or is not
-/// ours to read.
-fn skip(err: &io::Error) -> bool {
-    matches!(
-        err.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-    )
-}
-
-/// Splits a `/proc/<pid>/cmdline` buffer, which is NUL-terminated per argument.
-fn split_args(raw: &[u8]) -> Vec<String> {
-    let s = String::from_utf8_lossy(raw);
-    let s = s.strip_suffix('\0').unwrap_or(&s);
-    if s.is_empty() {
-        return Vec::new();
-    }
-    s.split('\0').map(str::to_string).collect()
 }
 
 /// Whether argv is an omp session. Internal workers started as `omp __omp_*`

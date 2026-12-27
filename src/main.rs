@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, FixedOffset};
 use go_teams::feed::Feed;
 use go_teams::model::{self, Agent};
-use go_teams::sources::Omp;
+use go_teams::sources::{Claude, Omp};
 
 const USAGE: &str = "usage: go-teams [-print] [-tail N]";
 
@@ -71,15 +71,30 @@ fn omp_agent_dir() -> PathBuf {
     PathBuf::from(home).join(".omp/agent")
 }
 
+/// Claude's config directory: $CLAUDE_CONFIG_DIR or ~/.claude.
+fn claude_config_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR") {
+        if !d.is_empty() {
+            return PathBuf::from(d);
+        }
+    }
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    PathBuf::from(home).join(".claude")
+}
+
 /// The feed over every supported source. omp: processes under /proc,
 /// transcripts resolved through ~/.omp/agent/terminal-sessions, kept
-/// under ~/.omp/agent/sessions.
+/// under ~/.omp/agent/sessions. Claude: `claude` processes under /proc,
+/// transcripts under ~/.claude/projects (see sources::claude).
 fn new_feed() -> Feed {
-    Feed::new(vec![Box::new(Omp::new(
-        "/proc",
-        omp_agent_dir().join("terminal-sessions"),
-        omp_agent_dir().join("sessions"),
-    ))])
+    Feed::new(vec![
+        Box::new(Omp::new(
+            "/proc",
+            omp_agent_dir().join("terminal-sessions"),
+            omp_agent_dir().join("sessions"),
+        )),
+        Box::new(Claude::new("/proc", claude_config_dir().join("projects"))),
+    ])
 }
 
 fn run(w: &mut impl Write, tail: usize) -> io::Result<()> {
@@ -104,7 +119,7 @@ fn print_subs(w: &mut impl Write, subs: &[model::Sub], depth: usize) -> io::Resu
 }
 
 fn render(w: &mut impl Write, agents: &[Agent], tail: usize) -> io::Result<()> {
-    writeln!(w, "{} running omp sessions", agents.len())?;
+    writeln!(w, "{} running sessions", agents.len())?;
     for ag in agents {
         writeln!(
             w,

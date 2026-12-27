@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use go_teams::feed::Feed;
 use go_teams::model;
 use go_teams::source::Kind;
-use go_teams::sources::Omp;
+use go_teams::sources::{Claude, Omp};
 use go_teams::status::State;
 
 fn fake_proc(root: &Path, pid: u32, argv: &[&str], cwd: &str) -> PathBuf {
@@ -252,4 +252,60 @@ fn exited_processes_leave_the_feed() {
 
     assert!(f.live().is_empty());
     assert!(f.subs().is_empty());
+}
+
+/// Two registered sources polled by one feed: omp (pid-only bare process
+/// plus the session world above) and Claude (slug-dir transcript). Kinds,
+/// keys and states stay separate; appends to the Claude transcript are
+/// picked up on the next poll.
+#[test]
+fn poll_mixes_sources_with_distinct_kinds() {
+    let w = world();
+    let croot = tempfile::tempdir().unwrap();
+    let projects = croot.path().join("projects");
+    let cfile = projects
+        .join("-app-y")
+        .join("33333333-3333-3333-3333-333333333333.jsonl");
+    write(
+        &cfile,
+        &[
+            r#"{"type":"mode","sessionId":"33333333-3333-3333-3333-333333333333"}"#.into(),
+            r#"{"type":"user","cwd":"/app/y","sessionId":"33333333-3333-3333-3333-333333333333","message":{"role":"user","content":"claude hi"},"timestamp":"2026-12-24T00:01:00Z"}"#.into(),
+            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-x","content":[{"type":"text","text":"claude hello"}],"usage":{"input_tokens":4,"output_tokens":6},"timestamp":"2026-12-24T00:02:00Z"}}"#.into(),
+        ],
+    );
+    let cproc = croot.path().join("proc");
+    fake_proc(&cproc, 4242, &["claude"], "/app/y");
+
+    let mut f = Feed::new(vec![
+        Box::new(Omp::new(&w.proc, "", &w.sessions)),
+        Box::new(Claude::new(&cproc, &projects)),
+    ]);
+    f.poll().unwrap();
+
+    let live = f.live();
+    assert_eq!(live.len(), 3);
+    let kinds: Vec<Kind> = live.iter().map(|l| l.kind).collect();
+    assert_eq!(kinds, [Kind::Omp, Kind::Omp, Kind::Claude]);
+    let claude = &live[2];
+    assert_eq!(claude.pid, 4242);
+    assert_eq!(claude.session.id, "33333333-3333-3333-3333-333333333333");
+    assert_eq!(claude.session.model_tokens["claude-x"], 10);
+    assert_eq!(claude.session.records.len(), 2);
+
+    let agents = model::fold_with(live, f.subs(), SystemTime::now());
+    let keys: Vec<&str> = agents.iter().map(|a| a.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["omp:s1", "omp:pid:239518", "claude:33333333-3333-3333-3333-333333333333"]
+    );
+    assert_eq!(agents[2].state, State::Waiting);
+
+    append(
+        &cfile,
+        r#"{"type":"user","message":{"role":"user","content":"again"},"timestamp":"2026-12-24T00:03:00Z"}"#,
+    );
+    f.poll().unwrap();
+    assert_eq!(f.live()[2].session.records.len(), 3);
+    assert_eq!(f.live()[2].session.last.role, "user");
 }
