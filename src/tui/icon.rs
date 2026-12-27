@@ -1,11 +1,12 @@
-//! Vendor icons shown before each agent's name: the actual Claude and omp
-//! marks, rasterized from their SVG path data into small RGBA pictures
-//! ([`super::avatar::Avatar`]) placed 2×1 cells — a square-pixel block at
-//! terminal cell aspect — between the avatar and the name. With Kitty
-//! they're placed as images; without, the half-block fallback samples them
-//! like avatars. Marks: Claude's starburst from Simple Icons (CC0,
-//! fill #D97757) and omp's "M" from omp.sh's favicon (can1357/oh-my-pi,
-//! MIT; pink→purple→cyan gradient on a dark rounded square).
+//! Vendor icons shown before each agent's name: the actual Claude, omp
+//! and Gemini marks, rasterized from their SVG path data into small RGBA
+//! pictures ([`super::avatar::Avatar`]) placed 2×1 cells — a square-pixel
+//! block at terminal cell aspect — between the avatar and the name. With
+//! Kitty they're placed as images; without, the half-block fallback
+//! samples them like avatars. Marks: Claude's starburst from Simple Icons
+//! (CC0, fill #D97757), omp's "M" from omp.sh's favicon (can1357/oh-my-pi,
+//! MIT; pink→purple→cyan gradient on a dark rounded square), and Gemini's
+//! sparkle from Simple Icons (CC0; blue→purple→pink gradient).
 
 use crate::source::Kind;
 use crate::tui::avatar::{inside_rounded, Avatar};
@@ -26,6 +27,7 @@ pub fn name(kind: Kind) -> String {
 pub fn generate(kind: Kind, id: u32) -> Avatar {
     let rgba = match kind {
         Kind::Claude => claude_rgba(),
+        Kind::Gemini => gemini_rgba(),
         Kind::Omp => omp_rgba(),
     };
     Avatar { name: name(kind), id, width: SIZE, height: SIZE, rgba }
@@ -39,6 +41,17 @@ const CLAUDE_PATH: &str = concat!(
     "57.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.521",
     "4.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z",
 );
+
+/// Gemini's sparkle path (viewBox 0 0 24 24), from Simple Icons.
+const GEMINI_PATH: &str = "M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81";
+
+/// Gemini brand gradient stops along the (1, 1) diagonal: blue, purple,
+/// pink.
+const GEMINI_STOPS: [(f64, [u8; 3]); 3] = [
+    (0.0, [0x42, 0x85, 0xF4]),
+    (0.5, [0x9B, 0x72, 0xCB]),
+    (1.0, [0xD9, 0x65, 0x70]),
+];
 
 /// omp's "M" path (viewBox 0 0 64 64), from omp.sh's favicon.
 const OMP_PATH: &str = "M10 14h45v9h-9v33h-9V23h-9v22h-9V23h-9z";
@@ -62,6 +75,34 @@ fn claude_rgba() -> Vec<u8> {
                 rgba[k..k + 3].copy_from_slice(&CLAUDE_BRAND);
             }
             rgba[k + 3] = (cov * 255.0) as u8;
+        }
+    }
+    rgba
+}
+
+fn gemini_rgba() -> Vec<u8> {
+    let edges = flatten(GEMINI_PATH);
+    let scale = SIZE as f64 / 24.0;
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for j in 0..SIZE {
+        for i in 0..SIZE {
+            let cov = coverage(&edges, i, j, scale);
+            if cov > 0.0 {
+                let x = (i as f64 + 0.5) / scale;
+                let y = (j as f64 + 0.5) / scale;
+                let t = ((x + y) / 48.0).clamp(0.0, 1.0);
+                let (t0, c0, t1, c1) = if t < 0.5 {
+                    (GEMINI_STOPS[0].0, GEMINI_STOPS[0].1, GEMINI_STOPS[1].0, GEMINI_STOPS[1].1)
+                } else {
+                    (GEMINI_STOPS[1].0, GEMINI_STOPS[1].1, GEMINI_STOPS[2].0, GEMINI_STOPS[2].1)
+                };
+                let f = ((t - t0) / (t1 - t0)) as f32;
+                let k = ((j * SIZE + i) * 4) as usize;
+                for c in 0..3 {
+                    rgba[k + c] = (c0[c] as f32 + f * (c1[c] as f32 - c0[c] as f32)).round() as u8;
+                }
+                rgba[k + 3] = (cov * 255.0) as u8;
+            }
         }
     }
     rgba
@@ -136,6 +177,72 @@ fn coverage(edges: &[((f64, f64), (f64, f64))], i: u32, j: u32, scale: f64) -> f
     n as f32 / 4.0
 }
 
+/// Appends an elliptical arc segment chain from `from` to `end`
+/// (endpoint parameterization, SVG spec F.6.5), subdivided into
+/// eighth-turn steps at most.
+fn arc(
+    edges: &mut Vec<((f64, f64), (f64, f64))>,
+    from: (f64, f64),
+    mut rx: f64,
+    mut ry: f64,
+    rot: f64,
+    large: bool,
+    sweep: bool,
+    end: (f64, f64),
+) {
+    let pt = |x: f64, y: f64, p: (f64, f64)| {
+        let (s, c) = rot.sin_cos();
+        (p.0 + c * x - s * y, p.1 + s * x + c * y)
+    };
+    let unrot = |p: (f64, f64)| {
+        let (s, c) = rot.sin_cos();
+        (c * p.0 + s * p.1, -s * p.0 + c * p.1)
+    };
+    // Half the endpoint difference, in the ellipse's rotated frame.
+    let d = unrot(((from.0 - end.0) / 2.0, (from.1 - end.1) / 2.0));
+    // Scale radii up until the ellipse reaches both endpoints.
+    let lambda = (d.0 * d.0) / (rx * rx) + (d.1 * d.1) / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+    if rx == 0.0 || ry == 0.0 || from == end {
+        edges.push((from, end));
+        return;
+    }
+    let num = ((rx * rx * ry * ry - rx * rx * d.1 * d.1 - ry * ry * d.0 * d.0)
+        / (rx * rx * d.1 * d.1 + ry * ry * d.0 * d.0))
+        .max(0.0)
+        .sqrt();
+    let sign = if large != sweep { 1.0 } else { -1.0 };
+    let c = (sign * num * rx * d.1 / ry, -sign * num * ry * d.0 / rx);
+    let center = pt(c.0, c.1, ((from.0 + end.0) / 2.0, (from.1 + end.1) / 2.0));
+    // Endpoint vectors in the ellipse frame, normalized to unit length.
+    let start_v = unrot(
+        ((from.0 - center.0) / rx, (from.1 - center.1) / ry),
+    );
+    let end_v = unrot(((end.0 - center.0) / rx, (end.1 - center.1) / ry));
+    // Signed sweep from the start vector to the end vector.
+    let mut delta = (start_v.0 * end_v.1 - start_v.1 * end_v.0)
+        .atan2(start_v.0 * end_v.0 + start_v.1 * end_v.1);
+    if !sweep && delta > 0.0 {
+        delta -= 2.0 * std::f64::consts::PI;
+    } else if sweep && delta < 0.0 {
+        delta += 2.0 * std::f64::consts::PI;
+    }
+    let steps = ((delta.abs() / (std::f64::consts::PI / 8.0)).ceil() as usize).max(1);
+    let start_angle = start_v.1.atan2(start_v.0);
+    let mut pos = from;
+    for s in 1..=steps {
+        let a = start_angle + delta * (s as f64 / steps as f64);
+        let on_ellipse = pt(rx * a.cos(), ry * a.sin(), center);
+        let next = if s == steps { end } else { on_ellipse };
+        edges.push((pos, next));
+        pos = next;
+    }
+}
+
 /// Even-odd point-in-fill over flattened segments (subpaths closed).
 fn inside(edges: &[((f64, f64), (f64, f64))], x: f64, y: f64) -> bool {
     let mut crossings = false;
@@ -150,15 +257,17 @@ fn inside(edges: &[((f64, f64), (f64, f64))], x: f64, y: f64) -> bool {
     crossings
 }
 
-/// Flattens SVG path data (`M m L l H h V v C c Z z`, implicit repeats
-/// included) into line segments; cubics are subdivided. Numbers follow SVG
-/// rules, so `.5-.5` scans as two numbers.
+/// Flattens SVG path data (`M m L l H h V v C c Q q T t A a Z z`, implicit
+/// repeats included) into line segments; curves are subdivided. Numbers
+/// follow SVG rules, so `.5-.5` scans as two numbers.
 fn flatten(d: &str) -> Vec<((f64, f64), (f64, f64))> {
     let b = d.as_bytes();
     let mut i = 0usize;
     let mut pos = (0.0f64, 0.0f64);
     let mut start = pos;
     let mut cmd = b' ';
+    // Previous quadratic control point, for T/t reflection.
+    let mut prev_q: Option<(f64, f64)> = None;
     let mut edges = Vec::new();
     let num = |b: &[u8], i: &mut usize| -> f64 {
         while *i < b.len() && matches!(b[*i], b' ' | b',' | b'\n' | b'\t' | b'\r') {
@@ -184,6 +293,9 @@ fn flatten(d: &str) -> Vec<((f64, f64), (f64, f64))> {
         if b[i].is_ascii_alphabetic() {
             cmd = b[i];
             i += 1;
+            if !matches!(cmd, b'Q' | b'q' | b'T' | b't') {
+                prev_q = None;
+            }
             // Z/z take no arguments; the next command (or number, invalid)
             // is handled by the loop.
             if matches!(cmd, b'Z' | b'z') {
@@ -236,6 +348,48 @@ fn flatten(d: &str) -> Vec<((f64, f64), (f64, f64))> {
                 }
                 pos = end;
             }
+            b'Q' => {
+                let ctrl = (p(num(b, &mut i), pos.0), p(num(b, &mut i), pos.1));
+                let end = (p(num(b, &mut i), pos.0), p(num(b, &mut i), pos.1));
+                prev_q = Some(ctrl);
+                for s in 1..=12 {
+                    let t = s as f64 / 12.0;
+                    let u = 1.0 - t;
+                    let pt = (
+                        u * u * pos.0 + 2.0 * u * t * ctrl.0 + t * t * end.0,
+                        u * u * pos.1 + 2.0 * u * t * ctrl.1 + t * t * end.1,
+                    );
+                    edges.push((pos, pt));
+                    pos = pt;
+                }
+                pos = end;
+            }
+            b'T' => {
+                let ctrl = prev_q.map_or(pos, |(cx, cy)| (2.0 * pos.0 - cx, 2.0 * pos.1 - cy));
+                let end = (p(num(b, &mut i), pos.0), p(num(b, &mut i), pos.1));
+                prev_q = Some(ctrl);
+                for s in 1..=12 {
+                    let t = s as f64 / 12.0;
+                    let u = 1.0 - t;
+                    let pt = (
+                        u * u * pos.0 + 2.0 * u * t * ctrl.0 + t * t * end.0,
+                        u * u * pos.1 + 2.0 * u * t * ctrl.1 + t * t * end.1,
+                    );
+                    edges.push((pos, pt));
+                    pos = pt;
+                }
+                pos = end;
+            }
+            b'A' => {
+                let rx = num(b, &mut i).abs();
+                let ry = num(b, &mut i).abs();
+                let rot = num(b, &mut i).to_radians();
+                let large = num(b, &mut i) != 0.0;
+                let sweep = num(b, &mut i) != 0.0;
+                let end = (p(num(b, &mut i), pos.0), p(num(b, &mut i), pos.1));
+                arc(&mut edges, pos, rx, ry, rot, large, sweep, end);
+                pos = end;
+            }
             b'Z' => {
                 edges.push((pos, start));
                 pos = start;
@@ -257,6 +411,20 @@ mod tests {
         assert_eq!(pic.pixel(24, 24), [0xD9, 0x77, 0x57, 255]);
         assert_eq!(pic.pixel(0, 0)[3], 0);
         assert_eq!(pic.pixel(47, 0)[3], 0);
+    }
+
+    #[test]
+    fn gemini_mark_is_filled_at_center_and_empty_at_corners() {
+        let pic = generate(Kind::Gemini, 1);
+        assert_eq!(pic.name, "icon:gemini");
+        // Centre is fully filled, near the gradient's purple midpoint.
+        let c = pic.pixel(24, 24);
+        assert_eq!(c[3], 255);
+        assert!(c[0].abs_diff(0x9B) <= 2 && c[1].abs_diff(0x72) <= 2 && c[2].abs_diff(0xCB) <= 2, "center pixel {c:?}");
+        assert_eq!(pic.pixel(0, 0)[3], 0);
+        assert_eq!(pic.pixel(47, 0)[3], 0);
+        assert_eq!(pic.pixel(0, 47)[3], 0);
+        assert_eq!(pic.pixel(47, 47)[3], 0);
     }
 
     #[test]
