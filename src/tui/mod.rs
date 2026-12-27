@@ -38,11 +38,10 @@ const AGENTS_W: i32 = 96;
 const SESSION_W: i32 = 36;
 /// Earlier sessions shown in the selector; the rest scroll.
 const HIST_VISIBLE: usize = 5;
-const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [t] Tools  [a] Inactive subs  [q] Quit";
-const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Pane  [c/esc] Agents  [t] Tools  [a] Inactive subs  [q] Quit";
-const HINTS_HISTORY: &str = "[^/v] Scroll list  [{ }] Select  [Tab] Switch Pane  [esc] Agents  [a] Inactive subs  [q] Quit";
-const HINTS_SESSION: &str = "[^/v] Scroll  [Tab] Switch Pane  [esc] Agents  [a] Inactive subs  [q] Quit";
-const HINTS_TIMELINE: &str = "[^/v] Navigate  [Tab] Switch Pane  [a] Inactive subs  [q] Quit";
+const HINTS_BOARD: &str = "[Tab] Switch Section  [^/v] Navigate  [c] Conversation  [t] Tools  [a] Inactive subs  [q] Quit";
+const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Section  [c/esc] Agents  [t] Tools  [a] Inactive subs  [q] Quit";
+const HINTS_STATS: &str = "[^/v] Navigate lanes  [Tab] Switch Section  [a] Inactive subs  [q] Quit";
+const HINTS_TIMELINE: &str = "[^/v] Navigate  [Tab] Switch Section  [a] Inactive subs  [q] Quit";
 
 /// Whether styled output (colour, bold, reverse) is emitted, given NO_COLOR
 /// and TERM. The Go tool overrides termenv's CI-forced Ascii profile; ratatui
@@ -201,26 +200,35 @@ fn run_loop(
     }
 }
 
-/// Which pane currently has keyboard focus. Tab cycles through them in
-/// declaration order; the focused pane's border is highlighted. History is
-/// the earlier-sessions selector beside the session details.
+/// Which of the four sections currently has keyboard focus. Tab cycles
+/// through them in declaration order; the focused section is full
+/// brightness, the others dim. The conversation section (chat, earlier
+/// sessions, session details) has no inner focus stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Focus {
     Agents,
-    Chat,
-    History,
-    Session,
+    Conversation,
+    Stats,
     Timeline,
 }
 
 impl Focus {
     fn next(self) -> Focus {
         match self {
-            Focus::Agents => Focus::Chat,
-            Focus::Chat => Focus::History,
-            Focus::History => Focus::Session,
-            Focus::Session => Focus::Timeline,
+            Focus::Agents => Focus::Conversation,
+            Focus::Conversation => Focus::Stats,
+            Focus::Stats => Focus::Timeline,
             Focus::Timeline => Focus::Agents,
+        }
+    }
+
+    /// Reverse of [`Focus::next`], for Shift+Tab.
+    fn prev(self) -> Focus {
+        match self {
+            Focus::Agents => Focus::Timeline,
+            Focus::Conversation => Focus::Agents,
+            Focus::Stats => Focus::Conversation,
+            Focus::Timeline => Focus::Stats,
         }
     }
 }
@@ -440,11 +448,14 @@ impl App {
             KeyCode::Tab if plain => {
                 self.focus = self.focus.next();
             }
+            KeyCode::BackTab => {
+                self.focus = self.focus.prev();
+            }
             KeyCode::Char('c') if plain => {
-                self.focus = if self.focus == Focus::Chat {
+                self.focus = if self.focus == Focus::Conversation {
                     Focus::Agents
                 } else {
-                    Focus::Chat
+                    Focus::Conversation
                 };
             }
             KeyCode::Esc if plain => self.focus = Focus::Agents,
@@ -463,14 +474,12 @@ impl App {
         false
     }
 
-    /// Up: scrolls the focused pane (chat back; session details towards
-    /// the top), or moves the selection up when Agents or Timeline has
-    /// focus.
+    /// Up: scrolls the conversation chat back when Conversation has
+    /// focus, or moves the selection up when Agents, Stats or Timeline
+    /// has focus. (Earlier-sessions scrolling is via `{`/`}`.)
     fn up_or_scroll(&mut self) {
         match self.focus {
-            Focus::Chat => self.scroll(1),
-            Focus::History => self.scroll_history(-1),
-            Focus::Session => self.scroll_session(-1),
+            Focus::Conversation => self.scroll(1),
             _ => self.move_sel(0, -1),
         }
     }
@@ -478,16 +487,9 @@ impl App {
     /// Down: the forward counterpart of [`Self::up_or_scroll`].
     fn down_or_scroll(&mut self) {
         match self.focus {
-            Focus::Chat => self.scroll(-1),
-            Focus::History => self.scroll_history(1),
-            Focus::Session => self.scroll_session(1),
+            Focus::Conversation => self.scroll(-1),
             _ => self.move_sel(0, 1),
         }
-    }
-
-    /// Scrolls the session details by `dir` rows, clamped to the row count.
-    fn scroll_session(&mut self, dir: isize) {
-        self.sess_back = clamp(self.sess_back as isize + dir, 9);
     }
 
     /// Scrolls the earlier-sessions list by `dir` rows; the window never
@@ -942,7 +944,7 @@ mod tests {
                 "width {w}: no session pane"
             );
             assert!(
-                lines.iter().any(|l| l.contains("Switch Pane")),
+                lines.iter().any(|l| l.contains("Switch Section")),
                 "width {w}: no hints"
             );
             // The top bar is followed directly by the agents pane: no kanban lanes.
@@ -1279,38 +1281,51 @@ mod tests {
         let press =
             |app: &mut App, code: KeyCode| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
         assert_eq!(app.focus, Focus::Agents);
-        // Tab cycles Agents -> Chat -> History -> Session -> Timeline -> Agents.
+        // Tab cycles the four sections: Agents -> Conversation -> Stats ->
+        // Timeline -> Agents. No inner stops in Conversation.
         for want in [
-            Focus::Chat,
-            Focus::History,
-            Focus::Session,
+            Focus::Conversation,
+            Focus::Stats,
             Focus::Timeline,
             Focus::Agents,
         ] {
             assert!(!press(&mut app, KeyCode::Tab));
             assert_eq!(app.focus, want);
         }
-        // c jumps to the chat pane and back to Agents; esc returns to Agents.
+        // Shift+Tab (BackTab) walks the same cycle in reverse.
+        for want in [
+            Focus::Timeline,
+            Focus::Stats,
+            Focus::Conversation,
+            Focus::Agents,
+        ] {
+            assert!(!app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)));
+            assert_eq!(app.focus, want);
+        }
+        // c jumps to Conversation and back to Agents; esc returns to Agents.
         assert!(!press(&mut app, KeyCode::Char('c')));
-        assert_eq!(app.focus, Focus::Chat);
+        assert_eq!(app.focus, Focus::Conversation);
         assert!(!press(&mut app, KeyCode::Char('c')));
         assert_eq!(app.focus, Focus::Agents);
         press(&mut app, KeyCode::Tab);
-        press(&mut app, KeyCode::Tab);
-        press(&mut app, KeyCode::Tab);
-        assert_eq!(app.focus, Focus::Session);
+        assert_eq!(app.focus, Focus::Conversation);
         assert!(!press(&mut app, KeyCode::Esc));
         assert_eq!(app.focus, Focus::Agents);
         // Down moves the selection with Agents focused…
         assert!(!press(&mut app, KeyCode::Down));
         assert_eq!(app.sel, 1);
-        // …scrolls the session pane with Session focused…
+        // …and with Stats focused (lane navigation shares the selection)…
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
-        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Stats);
         assert!(!press(&mut app, KeyCode::Down));
-        assert_eq!(app.sel, 1);
-        assert_eq!(app.sess_back, 1);
+        assert_eq!(app.sel, 2);
+        // …while Conversation focused scrolls the chat (sel unchanged).
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('c'));
+        assert_eq!(app.focus, Focus::Conversation);
+        assert!(!press(&mut app, KeyCode::Down));
+        assert_eq!(app.sel, 2);
         // …and q and ctrl+c quit.
         assert!(press(&mut app, KeyCode::Char('q')));
         assert!(app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
@@ -1468,11 +1483,11 @@ mod tests {
             id: format!("id{i}"),
         };
         app.earlier = (0..7).map(row).collect();
-        app.focus = Focus::History;
-        assert!(!app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
+        // History scrolling is now direct (no focus stop).
+        app.scroll_history(1);
         assert_eq!(app.hist_back, 1);
         for _ in 0..10 {
-            app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+            app.scroll_history(1);
         }
         // Seven sessions with five visible: the window starts at most at 2.
         assert_eq!(app.hist_back, 2);
@@ -1525,7 +1540,7 @@ mod tests {
                 text: "two".into(),
             },
         ]);
-        app.focus = Focus::Chat;
+        app.focus = Focus::Conversation;
         app.scroll(5);
         assert_eq!(app.chat_back, 1);
         app.scroll(-5);
