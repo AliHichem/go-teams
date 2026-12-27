@@ -8,14 +8,14 @@ SKILLS | .agent/skills/ (discovered via .omp/skills symlink) ; integrate/SKILL.m
 DISCOVERY | src/sources/omp.rs (process scan, terminal map, --restore argv fallback) ; polling in src/feed.rs
 SOURCE SEAM | src/source.rs (Kind, Source trait: scan/reader/earlier/subagents) ; normalized types in src/transcript.rs ; one impl per agent under src/sources/
 CHECKOUT | src/checkout.rs (git checkout of an agent's cwd: master vs linked worktree, read from .git)
-SOURCES | .agent/context/SOURCES.md (process scan, transcripts, peers registry, dead ends) ; only when editing src/sources/omp.rs, src/feed.rs, src/source.rs, src/transcript.rs or peers code
+SOURCES | .agent/context/SOURCES.md (process scan, transcripts, peers registry, dead ends) ; only when editing src/sources/omp.rs, src/sources/codex.rs, src/feed.rs, src/source.rs, src/transcript.rs or peers code
 MIGRATION | .agent/context/MIGRATION-PEERS.md (decisions, steps) ; only when replacing the process scan with the peers registry
 MODEL | src/model.rs (fold: agent keys, names)
 STATE | src/status.rs (working / waiting / idle)
 TUI | src/tui/mod.rs package doc (state, keys, poll loop, run) ; then src/tui/view.rs for layout, agent cards, chat and details
 TEXT | src/tui/text.rs (clip, one_line, preview, stamp, wrap, fnv1a)
 AVATARS | src/tui/avatar.rs (procedural generator, placement, half blocks)
-ICONS | src/tui/icon.rs (vendor marks rasterized from SVG paths: Claude starburst, omp M; placement before agent names)
+ICONS | src/tui/icon.rs (vendor marks rasterized from SVG paths: Claude starburst, omp M, Codex knot; placement before agent names)
 KITTY | src/tui/kitty.rs (env detection, runtime Kitty query, upload, placement, cleanup)
 DECISIONS | .agent/context/RUST.md (stack, layout parity, Kitty placement, fallbacks, colour policy)
 TESTS | src/**/*.rs `#[cfg(test)]` modules: tail, status, sources/omp, text, kitty, tui ; integration: tests/feed.rs (fake /proc + tempdir transcripts through Feed::poll → model::fold)

@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use go_teams::feed::Feed;
 use go_teams::model;
 use go_teams::source::Kind;
-use go_teams::sources::{Claude, Omp};
+use go_teams::sources::{Claude, Codex, Omp};
 use go_teams::status::State;
 
 fn fake_proc(root: &Path, pid: u32, argv: &[&str], cwd: &str) -> PathBuf {
@@ -308,4 +308,56 @@ fn poll_mixes_sources_with_distinct_kinds() {
     f.poll().unwrap();
     assert_eq!(f.live()[2].session.records.len(), 3);
     assert_eq!(f.live()[2].session.last.role, "user");
+}
+
+/// A Codex session flows through the same feed and fold: the process
+/// claims the rollout whose session_meta cwd matches, token deltas land
+/// on the turn_context model, and earlier/label delegate to the source.
+#[test]
+fn poll_reads_codex_rollout() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("codex-home");
+    let rollout = home
+        .join("sessions/2026/12/24")
+        .join("rollout-2026-12-24T01-00-00-44444444-4444-4444-4444-444444444444.jsonl");
+    write(
+        &rollout,
+        &[
+            r#"{"timestamp":"2026-12-24T00:00:00Z","type":"session_meta","payload":{"id":"44444444-4444-4444-4444-444444444444","cwd":"/app/z"}}"#.into(),
+            r#"{"timestamp":"2026-12-24T00:01:00Z","type":"turn_context","payload":{"cwd":"/app/z","model":"gpt-x"}}"#.into(),
+            r#"{"timestamp":"2026-12-24T00:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"codex hi"}]}}"#.into(),
+            r#"{"timestamp":"2026-12-24T00:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":12},"last_token_usage":{"total_tokens":12}}}}"#.into(),
+            r#"{"timestamp":"2026-12-24T00:02:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"codex hello"}]}}"#.into(),
+        ],
+    );
+    let proc_root = root.path().join("proc");
+    fake_proc(&proc_root, 4243, &["codex"], "/app/z");
+
+    let mut f = Feed::new(vec![Box::new(Codex::new(&proc_root, &home))]);
+    f.poll().unwrap();
+
+    let live = f.live();
+    assert_eq!(live.len(), 1);
+    let s = &live[0];
+    assert_eq!(s.kind, Kind::Codex);
+    assert_eq!(s.pid, 4243);
+    assert_eq!(s.session.id, "44444444-4444-4444-4444-444444444444");
+    assert_eq!(s.session.model, "gpt-x");
+    assert_eq!(s.session.model_tokens["gpt-x"], 12);
+    let texts: Vec<&str> = s.session.records.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(texts, ["codex hi", "codex hello"]);
+
+    let agents = model::fold_with(live, f.subs(), SystemTime::now());
+    assert_eq!(agents[0].key, "codex:44444444-4444-4444-4444-444444444444");
+    assert_eq!(agents[0].state, State::Waiting);
+    assert!(f.earlier(Kind::Codex, "/app/z", &s.path).is_empty());
+    assert_eq!(f.label(Kind::Codex, &rollout), "codex hi");
+
+    append(
+        &rollout,
+        r#"{"timestamp":"2026-12-24T00:03:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"again"}]}}"#,
+    );
+    f.poll().unwrap();
+    assert_eq!(f.live()[0].session.records.len(), 3);
+    assert_eq!(f.live()[0].session.last.role, "user");
 }

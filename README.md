@@ -2,13 +2,13 @@
 
 > ⚠️ **Vibe-coded project.** Written in a flow state with AI assistance. Not recommended for people who are sensitive to AI-generated code, or who expect every line to have been hand-typed by a human at 2 a.m.
 
-Read-only terminal UI showing every running omp session and Claude Code session on the machine, its conversation, subagents, and state — in one live board. Start a session anywhere, and it appears here within half a second; close it, and it disappears.
+Read-only terminal UI showing every running omp, Claude Code and Codex session on the machine, its conversation, subagents, and state — in one live board. Start a session anywhere, and it appears here within half a second; close it, and it disappears.
 
-`go-teams` never writes to omp's or Claude's state, transcripts, or the process table. It only reads them.
+`go-teams` never writes to omp's, Claude's or Codex's state, transcripts, or the process table. It only reads them.
 
 ![go-teams board: agent cards with vendor icons and a subagent tree (left), earlier sessions and the selected conversation (right), stats and timeline lanes below](assets/screenshot-board.webp)
 
-*The board: agent cards with vendor icons (omp/Claude) and subagents as a tree, the selected session's conversation, and stats + timeline below. Avatars and icons render as images on Kitty/Ghostty, as half-blocks elsewhere.*
+*The board: agent cards with vendor icons (omp/Claude/Codex) and subagents as a tree, the selected session's conversation, and stats + timeline below. Avatars and icons render as images on Kitty/Ghostty, as half-blocks elsewhere.*
 
 ## What you see
 
@@ -35,7 +35,7 @@ Sessions appear and exit, and new transcript messages arrive, without a restart 
 
 - Linux (sessions are found by scanning `/proc`)
 - A Rust toolchain to build (edition 2021); [`just`](https://github.com/casey/just) is optional — every recipe has a plain `cargo` equivalent below
-- omp sessions running on this machine, with transcripts under `~/.omp/agent/sessions/`; Claude Code sessions, with transcripts under `~/.claude/projects/` (bound to processes by newest file in the worktree's slug directory — see `.agent/context/SOURCES.md`)
+- omp sessions running on this machine, with transcripts under `~/.omp/agent/sessions/`; Claude Code sessions, with transcripts under `~/.claude/projects/` (bound to processes by newest file in the worktree's slug directory); Codex sessions, with rollout transcripts under `$CODEX_HOME/sessions/` (default `~/.codex/sessions/`, bound to processes by newest rollout whose recorded cwd matches — see `.agent/context/SOURCES.md`)
 
 ## Build and run
 
@@ -94,7 +94,9 @@ Unknown flags exit with status 2; runtime failures exit 1.
 4. Walk subagent transcripts living beside the parent session file (`<parent-stem>/<Name>.jsonl`, `changes.jsonl` excluded), linked by the header's `parentSession`.
 5. Fold sessions into agents keyed by session ID (or `pid:<n>` when unknown), named from the cwd.
 
-All of this is read-only against both `/proc` and `~/.omp/agent/`.
+Claude sessions are found the same way by process scan, bound to the newest transcript in their slug directory under `~/.claude/projects/`; Codex sessions likewise, bound to the newest matching-cwd rollout under `~/.codex/sessions/` — each vendor's icon marks its cards.
+
+All of this is read-only against `/proc` and the vendors' state directories.
 
 ## Development
 
@@ -104,7 +106,7 @@ just build          # cargo build --release
 just run -print     # snapshot without the TUI
 ```
 
-Tests live in `#[cfg(test)]` modules beside the code (`tail`, `status`, `sources/{omp,claude}`, `text`, `kitty`, `tui`), plus integration tests in `tests/feed.rs`. Design notes and conventions for contributors are under `.agent/` (`ARCHITECTURE.md`, `CONVENTIONS.md`, `ROUTING.md`, `context/`).
+Tests live in `#[cfg(test)]` modules beside the code (`tail`, `status`, `sources/{omp,claude,codex}`, `text`, `kitty`, `tui`), plus integration tests in `tests/feed.rs`. Design notes and conventions for contributors are under `.agent/` (`ARCHITECTURE.md`, `CONVENTIONS.md`, `ROUTING.md`, `context/`).
 
 Layout:
 
@@ -113,6 +115,7 @@ src/main.rs        flags, -print snapshot, TUI entry, source registration
 src/source.rs      Kind + Source trait (scan, reader, earlier, subagents)
 src/sources/omp.rs omp: /proc scan, terminal map, JSONL parser, earlier sessions
 src/sources/claude.rs claude: /proc scan, slug-dir binding, JSONL parser, earlier sessions
+src/sources/codex.rs  codex: /proc scan, cwd-matched rollout binding, envelope parser, earlier sessions
 src/transcript.rs  normalized transcript types + tailing Reader
 src/feed.rs        500 ms polling over sources, transcript + subagent walks
 src/model.rs       fold sessions into agents/subagent trees
@@ -123,6 +126,6 @@ src/tui/           ratatui board: mod (state/keys), view, text, avatar, kitty
 
 ## Troubleshooting
 
-- **`0 running sessions`** — no omp or Claude process was found under `/proc`, or no transcript could be resolved for it. Check that omp/Claude is running on this machine and that `HOME` points at the profile that owns `~/.omp/agent/` and `~/.claude/` (`go-teams` reads `$HOME/.omp/agent` and `$CLAUDE_CONFIG_DIR` or `$HOME/.claude`).
+- **`0 running sessions`** — no omp, Claude or Codex process was found under `/proc`, or no transcript could be resolved for it. Check that omp/Claude/Codex is running on this machine and that `HOME` points at the profile that owns `~/.omp/agent/`, `~/.claude/` and `~/.codex/` (`go-teams` reads `$HOME/.omp/agent`, `$CLAUDE_CONFIG_DIR` or `$HOME/.claude`, and `$CODEX_HOME` or `$HOME/.codex`).
 - **Avatars look wrong / missing** — your terminal likely lacks Kitty graphics; `go-teams` falls back to half-blocks automatically. On kitty/Ghostty it should use images; set `GO_TEAMS_IMAGES=kitty` only as a last resort.
 - **No colours** — `NO_COLOR` is set or `TERM=dumb`; unset either to restore styling.

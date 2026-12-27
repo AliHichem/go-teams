@@ -20,6 +20,7 @@ use crate::transcript::{label_of, load_with, Earlier, Session, TranscriptReader}
 pub enum Kind {
     Omp,
     Claude,
+    Codex,
 }
 
 impl Kind {
@@ -27,6 +28,7 @@ impl Kind {
         match self {
             Kind::Omp => "omp",
             Kind::Claude => "claude",
+            Kind::Codex => "codex",
         }
     }
 }

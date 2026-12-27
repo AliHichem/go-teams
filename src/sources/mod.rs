@@ -3,7 +3,9 @@
 //! registers the supported ones.
 
 pub mod claude;
+pub mod codex;
 pub mod omp;
 
 pub use claude::Claude;
+pub use codex::Codex;
 pub use omp::Omp;

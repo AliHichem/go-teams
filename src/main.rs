@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, FixedOffset};
 use go_teams::feed::Feed;
 use go_teams::model::{self, Agent};
-use go_teams::sources::{Claude, Omp};
+use go_teams::sources::{Claude, Codex, Omp};
 
 const USAGE: &str = "usage: go-teams [-print] [-tail N]";
 
@@ -82,10 +82,23 @@ fn claude_config_dir() -> PathBuf {
     PathBuf::from(home).join(".claude")
 }
 
+/// Codex's home directory: $CODEX_HOME or ~/.codex.
+fn codex_home() -> PathBuf {
+    if let Some(d) = std::env::var_os("CODEX_HOME") {
+        if !d.is_empty() {
+            return PathBuf::from(d);
+        }
+    }
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    PathBuf::from(home).join(".codex")
+}
+
 /// The feed over every supported source. omp: processes under /proc,
 /// transcripts resolved through ~/.omp/agent/terminal-sessions, kept
 /// under ~/.omp/agent/sessions. Claude: `claude` processes under /proc,
-/// transcripts under ~/.claude/projects (see sources::claude).
+/// transcripts under ~/.claude/projects (see sources::claude). Codex:
+/// `codex` processes under /proc, rollout transcripts under
+/// $CODEX_HOME/sessions (see sources::codex).
 fn new_feed() -> Feed {
     Feed::new(vec![
         Box::new(Omp::new(
@@ -94,6 +107,7 @@ fn new_feed() -> Feed {
             omp_agent_dir().join("sessions"),
         )),
         Box::new(Claude::new("/proc", claude_config_dir().join("projects"))),
+        Box::new(Codex::new("/proc", codex_home())),
     ])
 }
 
