@@ -1,5 +1,5 @@
 //! Vendor icons shown before each agent's name: the actual Claude, omp,
-//! Gemini, Codex and Cursor marks, rasterized from their SVG path data into
+//! Gemini, Codex, Cursor and OpenCode marks, rasterized from their SVG path data into
 //! small RGBA pictures ([`super::avatar::Avatar`]) placed 2×1 cells — a
 //! square-pixel block at terminal cell aspect — between the avatar and the
 //! name. With Kitty they're placed as images; without, the half-block
@@ -8,7 +8,8 @@
 //! (can1357/oh-my-pi, MIT; pink→purple→cyan gradient on a dark rounded
 //! square), Gemini's sparkle from Simple Icons (CC0; blue→purple→pink
 //! gradient), Codex's knot (white on transparent; the `>_` prompt is its
-//! cut-out), and Cursor's cube (white on transparent).
+//! cut-out), Cursor's cube (white on transparent), and OpenCode's frame
+//! (Simple Icons, CC0; near-white, hollow centre).
 
 use crate::source::Kind;
 use crate::tui::avatar::{inside_rounded, Avatar};
@@ -33,6 +34,7 @@ pub fn generate(kind: Kind, id: u32) -> Avatar {
         Kind::Omp => omp_rgba(),
         Kind::Codex => codex_rgba(),
         Kind::Cursor => cursor_rgba(),
+        Kind::OpenCode => opencode_rgba(),
     };
     Avatar { name: name(kind), id, width: SIZE, height: SIZE, rgba }
 }
@@ -56,6 +58,27 @@ const GEMINI_STOPS: [(f64, [u8; 3]); 3] = [
     (0.5, [0x9B, 0x72, 0xCB]),
     (1.0, [0xD9, 0x65, 0x70]),
 ];
+
+/// OpenCode's frame path (viewBox 0 0 24 24), from Simple Icons (CC0); the
+/// mark is black on light themes, rendered near-white for dark terminals.
+const OPENCODE_PATH: &str = "M22 24H2V0h20zM17 4.8H7v14.4h10z";
+const OPENCODE_BRAND: [u8; 3] = [0xE8, 0xE8, 0xE8];
+
+fn opencode_rgba() -> Vec<u8> {
+    let edges = flatten(OPENCODE_PATH);
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for j in 0..SIZE {
+        for i in 0..SIZE {
+            let cov = coverage(&edges, i, j, SIZE as f64 / 24.0);
+            let k = ((j * SIZE + i) * 4) as usize;
+            if cov > 0.0 {
+                rgba[k..k + 3].copy_from_slice(&OPENCODE_BRAND);
+            }
+            rgba[k + 3] = (cov * 255.0) as u8;
+        }
+    }
+    rgba
+}
 
 /// omp's "M" path (viewBox 0 0 64 64), from omp.sh's favicon.
 const OMP_PATH: &str = "M10 14h45v9h-9v33h-9V23h-9v22h-9V23h-9z";
@@ -519,6 +542,38 @@ mod tests {
         assert_eq!(pic.pixel(47, 0)[3], 0);
         assert_eq!(pic.pixel(0, 47)[3], 0);
         assert_eq!(pic.pixel(47, 47)[3], 0);
+    }
+
+    #[test]
+    fn half_block_fallback_fills_frame_icon_by_coverage() {
+        use crate::tui::avatar::{HalfBlocks, Placement};
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        use ratatui::widgets::Widget;
+        let pic = generate(Kind::OpenCode, 1);
+        let placement = Placement { name: pic.name.clone(), col: 0, row: 0, cols: 2, rows: 1 };
+        let area = Rect { x: 0, y: 0, width: 4, height: 2 };
+        let mut buf = Buffer::empty(area);
+        HalfBlocks { placements: &[placement], pics: &[pic] }.render(area, &mut buf);
+        // Not four corner points (a hollow square): both cells are filled
+        // block cells. The frame's centre is empty, so neither cell is a
+        // plain space.
+        for x in 0..2 {
+            let cell = &buf[(x, 0)];
+            assert!(
+                cell.symbol() == "▀" || cell.symbol() == "▄",
+                "cell {x} symbol {:?}",
+                cell.symbol()
+            );
+        }
+    }
+
+    #[test]
+    fn opencode_mark_is_a_frame_with_hollow_center() {
+        let pic = generate(Kind::OpenCode, 1);
+        assert_eq!(pic.name, "icon:opencode");
+        assert_eq!(pic.pixel(24, 4)[3], 255);
+        assert_eq!(pic.pixel(24, 24)[3], 0);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, FixedOffset};
 use go_teams::feed::Feed;
 use go_teams::model::{self, Agent};
-use go_teams::sources::{Claude, Codex, Cursor, Gemini, Omp};
+use go_teams::sources::{Claude, Codex, Cursor, Gemini, Omp, OpenCode};
 
 const USAGE: &str = "usage: go-teams [-print] [-tail N]";
 
@@ -134,7 +134,9 @@ fn codex_home() -> PathBuf {
 /// sources::gemini). Codex: `codex` processes under /proc, rollout
 /// transcripts under $CODEX_HOME/sessions (see sources::codex). Cursor:
 /// `agent`/`cursor-agent` processes under /proc, transcript mirrors under
-/// ~/.muse/projects (see sources::cursor).
+/// ~/.muse/projects (see sources::cursor). OpenCode: `opencode`
+/// processes under /proc, sessions from the SQLite database at
+/// $XDG_DATA_HOME/opencode/opencode.db (see sources::opencode).
 fn new_feed() -> Feed {
     Feed::new(vec![
         Box::new(Omp::new(
@@ -146,7 +148,24 @@ fn new_feed() -> Feed {
         Box::new(Gemini::new("/proc", gemini_home_dir())),
         Box::new(Codex::new("/proc", codex_home())),
         Box::new(Cursor::new("/proc", cursor_projects_dir(), cursor_config_dir().join("chats"))),
+        Box::new(OpenCode::new(opencode_db(), "/proc")),
     ])
+}
+
+/// OpenCode's database: $XDG_DATA_HOME/opencode/opencode.db, else
+/// ~/.local/share/opencode/opencode.db.
+fn opencode_db() -> PathBuf {
+    if let Some(d) = std::env::var_os("XDG_DATA_HOME") {
+        if !d.is_empty() {
+            return PathBuf::from(d).join("opencode").join("opencode.db");
+        }
+    }
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    PathBuf::from(home)
+        .join(".local")
+        .join("share")
+        .join("opencode")
+        .join("opencode.db")
 }
 
 fn run(w: &mut impl Write, tail: usize) -> io::Result<()> {

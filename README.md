@@ -2,13 +2,13 @@
 
 > ⚠️ **Vibe-coded project.** Written in a flow state with AI assistance. Not recommended for people who are sensitive to AI-generated code, or who expect every line to have been hand-typed by a human at 2 a.m.
 
-Read-only terminal UI showing every running omp, Claude Code, Gemini CLI, Codex and Cursor Agent session on the machine, its conversation, subagents, and state — in one live board. Start a session anywhere, and it appears here within half a second; close it, and it disappears.
+Read-only terminal UI showing every running omp, Claude Code, Gemini CLI, Codex, Cursor Agent and OpenCode session on the machine, its conversation, subagents, and state — in one live board. Start a session anywhere, and it appears here within half a second; close it, and it disappears.
 
-`go-teams` never writes to omp's, Claude's, Gemini's, Codex's or Cursor's state, transcripts, or the process table. It only reads them.
+`go-teams` never writes to omp's, Claude's, Gemini's, Codex's, Cursor's or OpenCode's state, transcripts, or the process table. It only reads them.
 
 ![go-teams board: agent cards with vendor icons and a subagent tree (left), earlier sessions and the selected conversation (right), stats and timeline lanes below](assets/screenshot-board.webp)
 
-*The board: agent cards with vendor icons (omp/Claude/Gemini/Codex/Cursor) and subagents as a tree, the selected session's conversation, and stats + timeline below. Avatars and icons render as images on Kitty/Ghostty, as half-blocks elsewhere.*
+*The board: agent cards with vendor icons (omp/Claude/Gemini/Codex/Cursor/OpenCode) and subagents as a tree, the selected session's conversation, and stats + timeline below. Avatars and icons render as images on Kitty/Ghostty, as half-blocks elsewhere.*
 
 ## What you see
 
@@ -35,7 +35,7 @@ Sessions appear and exit, and new transcript messages arrive, without a restart 
 
 - Linux (sessions are found by scanning `/proc`)
 - A Rust toolchain to build (edition 2021); [`just`](https://github.com/casey/just) is optional — every recipe has a plain `cargo` equivalent below
-- omp sessions running on this machine, with transcripts under `~/.omp/agent/sessions/`; Claude Code sessions, with transcripts under `~/.claude/projects/` (bound to processes by newest file in the worktree's slug directory); Gemini CLI sessions, with chats under `~/.gemini/tmp/` (bound by newest file in the project's chat directory); Codex sessions, with rollout transcripts under `$CODEX_HOME/sessions/` (default `~/.codex/sessions/`, bound to processes by newest rollout whose recorded cwd matches); Cursor Agent CLI (`agent`) sessions, with transcript mirrors under `~/.muse/projects/` (bound by newest file in the worktree's slug directory — see `.agent/context/SOURCES.md`; Cursor IDE chats are not shown)
+- omp sessions running on this machine, with transcripts under `~/.omp/agent/sessions/`; Claude Code sessions, with transcripts under `~/.claude/projects/` (bound to processes by newest file in the worktree's slug directory); Gemini CLI sessions, with chats under `~/.gemini/tmp/` (bound by newest file in the project's chat directory); Codex sessions, with rollout transcripts under `$CODEX_HOME/sessions/` (default `~/.codex/sessions/`, bound to processes by newest rollout whose recorded cwd matches); Cursor Agent CLI (`agent`) sessions, with transcript mirrors under `~/.muse/projects/` (bound by newest file in the worktree's slug directory); OpenCode sessions from `~/.local/share/opencode/opencode.db` (claimed by `opencode` processes by directory, else by recent update — see `.agent/context/SOURCES.md`; Cursor IDE chats are not shown)
 
 ## Build and run
 
@@ -94,7 +94,7 @@ Unknown flags exit with status 2; runtime failures exit 1.
 4. Walk subagent transcripts living beside the parent session file (`<parent-stem>/<Name>.jsonl`, `changes.jsonl` excluded), linked by the header's `parentSession`.
 5. Fold sessions into agents keyed by session ID (or `pid:<n>` when unknown), named from the cwd.
 
-Claude processes are scanned the same way and their transcripts bound heuristically (no pid registry exists; see `.agent/context/SOURCES.md`). Gemini processes (`gemini`, or `node …/gemini-cli/bundle/gemini.js` for installed launches) are bound to the newest unclaimed chat in `~/.gemini/tmp/<project>/chats/`, the project found via its `.project_root` file; both the current `.jsonl` patch-log chats and legacy whole-document `.json` chats are read. Codex sessions are likewise bound to the newest matching-cwd rollout under `~/.codex/sessions/`; Cursor Agent sessions likewise, bound to the newest transcript mirror in their slug directory under `~/.muse/projects/` — each vendor's icon marks its cards.
+Claude processes are scanned the same way and their transcripts bound heuristically (no pid registry exists; see `.agent/context/SOURCES.md`). Gemini processes (`gemini`, or `node …/gemini-cli/bundle/gemini.js` for installed launches) are bound to the newest unclaimed chat in `~/.gemini/tmp/<project>/chats/`, the project found via its `.project_root` file; both the current `.jsonl` patch-log chats and legacy whole-document `.json` chats are read. Codex sessions are likewise bound to the newest matching-cwd rollout under `~/.codex/sessions/`; Cursor Agent sessions likewise, bound to the newest transcript mirror in their slug directory under `~/.muse/projects/`; OpenCode sessions come from its SQLite database (claimed by directory, else by recent update) — each vendor's icon marks its cards.
 
 All of this is read-only against `/proc` and the vendors' state directories.
 
@@ -106,7 +106,7 @@ just build          # cargo build --release
 just run -print     # snapshot without the TUI
 ```
 
-Tests live in `#[cfg(test)]` modules beside the code (`tail`, `status`, `sources/{omp,claude,gemini,codex,cursor}`, `text`, `kitty`, `tui`), plus integration tests in `tests/feed.rs`. Design notes and conventions for contributors are under `.agent/` (`ARCHITECTURE.md`, `CONVENTIONS.md`, `ROUTING.md`, `context/`).
+Tests live in `#[cfg(test)]` modules beside the code (`tail`, `status`, `sources/{omp,claude,gemini,codex,cursor,opencode}`, `text`, `kitty`, `tui`), plus integration tests in `tests/feed.rs`. Design notes and conventions for contributors are under `.agent/` (`ARCHITECTURE.md`, `CONVENTIONS.md`, `ROUTING.md`, `context/`).
 
 Layout:
 
@@ -118,6 +118,7 @@ src/sources/claude.rs claude: /proc scan, slug-dir binding, JSONL parser, earlie
 src/sources/gemini.rs gemini: /proc scan, project-dir binding, whole-file chat folder, earlier sessions
 src/sources/codex.rs  codex: /proc scan, cwd-matched rollout binding, envelope parser, earlier sessions
 src/sources/cursor.rs cursor: /proc scan, slug-dir binding, mirror parser, earlier sessions + subagents
+src/sources/opencode.rs opencode: SQLite sessions (v2 tables), claim+recency discovery, DB reader
 src/transcript.rs  normalized transcript types + tailing Reader
 src/feed.rs        500 ms polling over sources, transcript + subagent walks
 src/model.rs       fold sessions into agents/subagent trees
@@ -128,6 +129,6 @@ src/tui/           ratatui board: mod (state/keys), view, text, avatar, kitty
 
 ## Troubleshooting
 
-- **`0 running sessions`** — no omp, Claude, Gemini, Codex or Cursor Agent process was found under `/proc`, or no transcript could be resolved for it. Check that omp/Claude/Gemini/Codex/Cursor is running on this machine and that `HOME` points at the profile that owns `~/.omp/agent/`, `~/.claude/`, `~/.gemini/`, `~/.codex/` and `~/.muse/` (`go-teams` reads `$HOME/.omp/agent`, `$CLAUDE_CONFIG_DIR` or `$HOME/.claude`, `$GEMINI_CLI_HOME` or `$HOME/.gemini`, `$CODEX_HOME` or `$HOME/.codex`, and `$CURSOR_CONFIG_DIR` or `$HOME/.cursor`).
+- **`0 running sessions`** — no omp, Claude, Gemini, Codex, Cursor Agent or OpenCode process was found under `/proc`, or no transcript could be resolved for it. Check that omp/Claude/Gemini/Codex/Cursor/OpenCode is running on this machine and that `HOME` points at the profile that owns `~/.omp/agent/`, `~/.claude/`, `~/.gemini/`, `~/.codex/`, `~/.muse/` and `~/.local/share/opencode/` (`go-teams` reads `$HOME/.omp/agent`, `$CLAUDE_CONFIG_DIR` or `$HOME/.claude`, `$GEMINI_CLI_HOME` or `$HOME/.gemini`, `$CODEX_HOME` or `$HOME/.codex`, `$CURSOR_CONFIG_DIR` or `$HOME/.cursor`, and `$XDG_DATA_HOME/opencode/opencode.db` or `$HOME/.local/share/opencode/opencode.db`).
 - **Avatars look wrong / missing** — your terminal likely lacks Kitty graphics; `go-teams` falls back to half-blocks automatically. On kitty/Ghostty it should use images; set `GO_TEAMS_IMAGES=kitty` only as a last resort.
 - **No colours** — `NO_COLOR` is set or `TERM=dumb`; unset either to restore styling.

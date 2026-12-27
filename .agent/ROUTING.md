@@ -8,7 +8,7 @@ SKILLS | .agent/skills/ (discovered via .omp/skills symlink) ; integrate/SKILL.m
 DISCOVERY | src/sources/omp.rs (process scan, terminal map, --restore argv fallback) ; polling in src/feed.rs
 SOURCE SEAM | src/source.rs (Kind, Source trait: scan/reader/earlier/subagents) ; normalized types in src/transcript.rs ; one impl per agent under src/sources/
 CHECKOUT | src/checkout.rs (git checkout of an agent's cwd: master vs linked worktree, read from .git)
-SOURCES | .agent/context/SOURCES.md (process scan, transcripts, peers registry, dead ends) ; only when editing src/sources/omp.rs, src/sources/codex.rs, src/sources/cursor.rs, src/feed.rs, src/source.rs, src/transcript.rs or peers code
+SOURCES | .agent/context/SOURCES.md (process scan, transcripts, peers registry, dead ends) ; only when editing src/sources/omp.rs, src/sources/claude.rs, src/sources/gemini.rs, src/sources/codex.rs, src/sources/cursor.rs, src/sources/opencode.rs, src/feed.rs, src/source.rs, src/transcript.rs or peers code
 MIGRATION | .agent/context/MIGRATION-PEERS.md (decisions, steps) ; only when replacing the process scan with the peers registry
 MODEL | src/model.rs (fold: agent keys, names)
 STATE | src/status.rs (working / waiting / idle)

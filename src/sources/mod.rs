@@ -7,9 +7,11 @@ pub mod codex;
 pub mod cursor;
 pub mod gemini;
 pub mod omp;
+pub mod opencode;
 
 pub use claude::Claude;
 pub use codex::Codex;
 pub use cursor::Cursor;
 pub use gemini::Gemini;
 pub use omp::Omp;
+pub use opencode::OpenCode;

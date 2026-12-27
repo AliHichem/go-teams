@@ -615,9 +615,33 @@ pub fn place_in(
     out
 }
 
+/// Average colour of the picture region [x0,x1)×[y0,y1) when its average
+/// alpha reaches a third of opaque; alpha-weighted, 3×3 samples. None
+/// below that coverage.
+fn quadrant(pic: &Avatar, x0: u32, x1: u32, y0: u32, y1: u32) -> Option<[u8; 3]> {
+    let (mut r, mut g, mut b, mut a) = (0u64, 0u64, 0u64, 0u64);
+    for sy in 0..3 {
+        for sx in 0..3 {
+            let x = x0 + (2 * sx + 1) * (x1 - x0) / 6;
+            let y = y0 + (2 * sy + 1) * (y1 - y0) / 6;
+            let p = pic.pixel(x, y);
+            let w = u64::from(p[3]);
+            r += u64::from(p[0]) * w;
+            g += u64::from(p[1]) * w;
+            b += u64::from(p[2]) * w;
+            a += w;
+        }
+    }
+    if a < 3 * 85 {
+        return None;
+    }
+    Some([(r / a) as u8, (g / a) as u8, (b / a) as u8])
+}
+
 /// Draws the pictures as half blocks, for hosts without the Kitty graphics
-/// protocol: each cell shows two vertically stacked pixels as `▀`, the top
-/// pixel as the foreground and the bottom pixel as the background.
+/// protocol: each cell shows two vertically stacked pixels as `▀`/`▄`, a
+/// half filled by its coverage (see `quadrant`), empty halves left as the
+/// terminal background.
 pub struct HalfBlocks<'a> {
     pub placements: &'a [Placement],
     pub pics: &'a [Avatar],
@@ -641,18 +665,35 @@ impl Widget for HalfBlocks<'_> {
                     if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() {
                         continue;
                     }
-                    let sx = (dx * pic.width) / cols;
-                    let top_y = ((2 * dy) * pic.height) / (2 * rows);
-                    let bottom_y = ((2 * dy + 1) * pic.height) / (2 * rows);
-                    let top = pic.pixel(sx, top_y);
-                    let bottom = pic.pixel(sx, bottom_y);
+                    // Each cell shows two half-pixels; a half is filled by
+                    // its coverage, not a single sample point — a frame
+                    // icon sampled at points reads as four corner pixels
+                    // (a hollow square), by coverage it reads solid.
+                    let x0 = (dx * pic.width) / cols;
+                    let x1 = (((dx + 1) * pic.width) / cols).max(x0 + 1);
+                    let ty0 = ((2 * dy) * pic.height) / (2 * rows);
+                    let ty1 = (((2 * dy + 1) * pic.height) / (2 * rows)).max(ty0 + 1);
+                    let by0 = ty1;
+                    let by1 = (((2 * dy + 2) * pic.height) / (2 * rows)).max(by0 + 1);
+                    let top = quadrant(pic, x0, x1, ty0, ty1);
+                    let bottom = quadrant(pic, x0, x1, by0, by1);
+                    let rgb = |c: [u8; 3]| Color::Rgb(c[0], c[1], c[2]);
                     if let Some(cell) = buf.cell_mut((x, y)) {
-                        cell.set_symbol("▀");
-                        cell.set_style(
-                            Style::default()
-                                .fg(Color::Rgb(top[0], top[1], top[2]))
-                                .bg(Color::Rgb(bottom[0], bottom[1], bottom[2])),
-                        );
+                        match (top, bottom) {
+                            (Some(t), Some(b)) => {
+                                cell.set_symbol("▀");
+                                cell.set_style(Style::default().fg(rgb(t)).bg(rgb(b)));
+                            }
+                            (Some(t), None) => {
+                                cell.set_symbol("▀");
+                                cell.set_style(Style::default().fg(rgb(t)).bg(Color::Reset));
+                            }
+                            (None, Some(b)) => {
+                                cell.set_symbol("▄");
+                                cell.set_style(Style::default().fg(rgb(b)).bg(Color::Reset));
+                            }
+                            (None, None) => {}
+                        }
                     }
                 }
             }

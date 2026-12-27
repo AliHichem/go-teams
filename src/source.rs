@@ -23,6 +23,7 @@ pub enum Kind {
     Gemini,
     Codex,
     Cursor,
+    OpenCode,
 }
 
 impl Kind {
@@ -33,6 +34,7 @@ impl Kind {
             Kind::Gemini => "gemini",
             Kind::Codex => "codex",
             Kind::Cursor => "cursor",
+            Kind::OpenCode => "opencode",
         }
     }
 }
