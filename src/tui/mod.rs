@@ -757,6 +757,32 @@ mod tests {
     }
 
     #[test]
+    fn timeline_lanes_get_vendor_icons_too() {
+        let mut app = board_app();
+        let t = Utc.with_ymd_and_hms(2026, 12, 24, 0, 1, 0).unwrap().fixed_offset();
+        for ag in &mut app.agents {
+            ag.session.records = std::rc::Rc::new(vec![Record {
+                time: Some(t),
+                role: "user".into(),
+                text: "hi".into(),
+            }]);
+            ag.session.modified = Some(SystemTime::now());
+        }
+        let _ = render_buffer(&mut app, 160, 40);
+        // Three card icons (top) + three lane icons (bottom timeline).
+        let icons: Vec<_> = app
+            .placements
+            .iter()
+            .filter(|p| p.name == "icon:omp")
+            .collect();
+        assert_eq!(icons.len(), 6);
+        let lane_icons: Vec<_> = icons.iter().filter(|p| p.row > 20).collect();
+        assert_eq!(lane_icons.len(), 3);
+        // Lane icons sit in the timeline gutter, left of the plot.
+        assert!(lane_icons.iter().all(|p| p.cols == 2 && p.rows == 1));
+    }
+
+    #[test]
     fn vendor_icon_sits_before_the_name() {
         let mut app = board_app();
         app.agents[0].kind = crate::source::Kind::Claude;

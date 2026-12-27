@@ -225,7 +225,7 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     let tl_h = timeline_height(app, height);
     let body_h = (height - 1 - err_h - tl_h).max(6); // the hints take one line
 
-    let placements = body(app, frame, 0, body_h);
+    let mut placements = body(app, frame, 0, body_h);
     // Bottom row: the STATS pane on the left, the borderless timeline
     // filling the rest. On narrow terminals the stats pane gives way.
     // Wide: the stats pane is as wide as the agents pane. Narrow: a quarter
@@ -240,7 +240,7 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     if stats_w > 0 {
         stats_pane(app, frame, 0, body_h, stats_w, tl_h);
     }
-    timeline_pane(app, frame, stats_w, body_h, width - stats_w, tl_h);
+    placements.extend(timeline_pane(app, frame, stats_w, body_h, width - stats_w, tl_h));
     if let Some(err) = &app.err {
         draw_line(
             frame,
@@ -1175,10 +1175,11 @@ fn stats_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
 
 /// Draws the borderless timeline at (x, y), w x h: a time axis and one
 /// pill lane per agent. The TIMELINE label sits in the axis gutter.
-fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
+/// Returns the vendor-icon placements before the lane labels.
+fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Placement> {
     let area = rect(x, y, w, h).intersection(frame.area());
     if area.is_empty() {
-        return;
+        return Vec::new();
     }
     let inner = area.inner(Margin::new(TL_PAD_X, TL_PAD_Y));
     let plot_w = (inner.width as i32 - TL_GUTTER).max(0);
@@ -1226,7 +1227,8 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
     // Rows left under the spacer: each lane is two rows (pill, model name),
     // and the last row is the legend.
     let lane_room = ((inner.height as i32 - 3).max(0) / 2) as usize;
-    let (lanes, lane_start, lane_visible) = timeline_lanes(app, plot_w, range, lane_room);
+    let (lanes, lane_start, lane_visible, lane_kinds) =
+        timeline_lanes(app, plot_w, range, lane_room);
     for line in lanes {
         rows.push(line);
     }
@@ -1238,6 +1240,27 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         app.styles.dim(),
     )));
     frame.render_widget(Paragraph::new(rows), inner);
+    // Vendor icons before the lane labels: lane k's pill row is under the
+    // axis row and spacer, two rows per lane.
+    let slots: Vec<Slot> = lane_kinds
+        .iter()
+        .enumerate()
+        .map(|(k, kind)| Slot {
+            name: icon::name(*kind),
+            x: 0,
+            y: 2 + 2 * k as i32,
+            cols: ICON_COLS,
+            rows: ICON_ROWS,
+        })
+        .collect();
+    let placements = avatar::place_in(
+        &slots,
+        inner.x as i32,
+        inner.y as i32,
+        inner.width as i32,
+        inner.height as i32,
+        &app.pics,
+    );
     vscroll(
         app,
         frame,
@@ -1249,6 +1272,7 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         lane_visible,
         lane_start,
     );
+    placements
 }
 
 /// One thin pill per visible agent, windowed around the selection: the
@@ -1263,7 +1287,7 @@ fn timeline_lanes(
     plot_w: i32,
     range: Option<(SystemTime, SystemTime)>,
     lane_room: usize,
-) -> (Vec<Line<'static>>, usize, usize) {
+) -> (Vec<Line<'static>>, usize, usize, Vec<crate::source::Kind>) {
     let shown: Vec<(usize, &Agent)> = timeline_agents(app).collect();
     let visible = (TL_MAX_LANES as usize).min(shown.len()).min(lane_room);
     if shown.is_empty() || plot_w <= 0 {
@@ -1274,6 +1298,7 @@ fn timeline_lanes(
             ))],
             0,
             0,
+            Vec::new(),
         );
     }
     // Window around the selection; an unshown selection keeps the top.
@@ -1285,10 +1310,18 @@ fn timeline_lanes(
     };
     let end = (start + visible).min(shown.len());
     let mut rows = Vec::new();
+    let mut lane_kinds = Vec::new();
     for &(i, ag) in &shown[start..end] {
+        lane_kinds.push(ag.kind);
         let dir = ag.dir();
-        let label = clip(dir, TL_GUTTER - 1);
-        let label = format!("{label:<width$}", width = TL_GUTTER as usize);
+        // Gutter layout: vendor icon (2 cells) + gap, then the dir label.
+        let label_w = TL_GUTTER - ICON_COLS - 1;
+        let label = clip(dir, label_w - 1);
+        let label = format!(
+            "{}{label:<width$}",
+            " ".repeat((ICON_COLS + 1) as usize),
+            width = label_w as usize
+        );
         let label_style = if i == app.sel {
             app.styles.bold()
         } else {
@@ -1387,7 +1420,7 @@ fn timeline_lanes(
             under,
         ));
     }
-    (rows, start, visible)
+    (rows, start, visible, lane_kinds)
 }
 
 /// Groups styled cells into spans behind a label span.
