@@ -2,7 +2,7 @@
 
 > ⚠️ **Vibe-coded project.** Written in a flow state with AI assistance. Not recommended for people who are sensitive to AI-generated code, or who expect every line to have been hand-typed by a human at 2 a.m.
 
-Read-only terminal UI showing every running omp, Claude Code, Gemini CLI, Codex, Cursor Agent and OpenCode session on the machine, its conversation, subagents, and state — in one live board. Start a session anywhere, and it appears here within half a second; close it, and it disappears.
+Read-only terminal UI showing every running [omp](https://github.com/can1357/oh-my-pi), [Claude Code](https://github.com/anthropics/claude-code), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Codex](https://github.com/openai/codex), [Cursor Agent](https://cursor.com/cli) and [OpenCode](https://github.com/anomalyco/opencode) session on the machine, its conversation, subagents, and state — in one live board. Start a session anywhere, and it appears here within half a second; close it, and it disappears.
 
 `go-teams` never writes to omp's, Claude's, Gemini's, Codex's, Cursor's or OpenCode's state, transcripts, or the process table. It only reads them.
 

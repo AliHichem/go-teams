@@ -6,6 +6,28 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
+Four more agent sources land on top of the seam from `0.7.0`, bringing the
+total to six.
+
+### Added
+
+- Codex source: rollout transcripts under `$CODEX_HOME/sessions/`
+  (default `~/.codex/sessions/`), bound to processes by newest rollout
+  whose recorded cwd matches.
+- Gemini CLI source: processes (`gemini`, or the Node bundle entry point)
+  bound to the newest unclaimed chat under `~/.gemini/tmp/<project>/`,
+  both the current `.jsonl` patch-log chats and legacy whole-document
+  `.json` chats.
+- OpenCode source: sessions claimed by `opencode` processes by directory,
+  else by recency, read from its SQLite database
+  (`$XDG_DATA_HOME/opencode/opencode.db` or `~/.local/share/opencode/`).
+- Cursor Agent CLI source: transcript mirrors under `~/.muse/projects/`,
+  bound by newest file in the worktree's slug directory; one-shot
+  invocations (`--version`, `update`, `login`, `agent acp`) excluded.
+- Half-block avatar fallback now picks its shading by coverage.
+
 ## [0.7.0] - 2026-12-27
 
 ### Added
