@@ -1,12 +1,14 @@
-//! Vendor icons shown before each agent's name: the actual Claude, omp
-//! and Gemini marks, rasterized from their SVG path data into small RGBA
-//! pictures ([`super::avatar::Avatar`]) placed 2×1 cells — a square-pixel
-//! block at terminal cell aspect — between the avatar and the name. With
-//! Kitty they're placed as images; without, the half-block fallback
-//! samples them like avatars. Marks: Claude's starburst from Simple Icons
-//! (CC0, fill #D97757), omp's "M" from omp.sh's favicon (can1357/oh-my-pi,
-//! MIT; pink→purple→cyan gradient on a dark rounded square), and Gemini's
-//! sparkle from Simple Icons (CC0; blue→purple→pink gradient).
+//! Vendor icons shown before each agent's name: the actual Claude, omp,
+//! Gemini, Codex and Cursor marks, rasterized from their SVG path data into
+//! small RGBA pictures ([`super::avatar::Avatar`]) placed 2×1 cells — a
+//! square-pixel block at terminal cell aspect — between the avatar and the
+//! name. With Kitty they're placed as images; without, the half-block
+//! fallback samples them like avatars. Marks: Claude's starburst from Simple
+//! Icons (CC0, fill #D97757), omp's "M" from omp.sh's favicon
+//! (can1357/oh-my-pi, MIT; pink→purple→cyan gradient on a dark rounded
+//! square), Gemini's sparkle from Simple Icons (CC0; blue→purple→pink
+//! gradient), Codex's knot (white on transparent; the `>_` prompt is its
+//! cut-out), and Cursor's cube (white on transparent).
 
 use crate::source::Kind;
 use crate::tui::avatar::{inside_rounded, Avatar};
@@ -29,6 +31,8 @@ pub fn generate(kind: Kind, id: u32) -> Avatar {
         Kind::Claude => claude_rgba(),
         Kind::Gemini => gemini_rgba(),
         Kind::Omp => omp_rgba(),
+        Kind::Codex => codex_rgba(),
+        Kind::Cursor => cursor_rgba(),
     };
     Avatar { name: name(kind), id, width: SIZE, height: SIZE, rgba }
 }
@@ -61,6 +65,54 @@ const OMP_STOPS: [(f64, [u8; 3]); 3] = [
     (0.5, [0x93, 0x62, 0xF4]),
     (1.0, [0x00, 0xDB, 0xE4]),
 ];
+
+const CODEX_BRAND: [u8; 3] = [0xFF, 0xFF, 0xFF];
+
+/// Codex's knot mark (viewBox 0 0 24 24), arcs included.
+const CODEX_PATH: &str = concat!(
+    "M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457z",
+    "m-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z",
+);
+
+fn codex_rgba() -> Vec<u8> {
+    let edges = flatten(CODEX_PATH);
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for j in 0..SIZE {
+        for i in 0..SIZE {
+            let cov = coverage(&edges, i, j, SIZE as f64 / 24.0);
+            let k = ((j * SIZE + i) * 4) as usize;
+            if cov > 0.0 {
+                rgba[k..k + 3].copy_from_slice(&CODEX_BRAND);
+            }
+            rgba[k + 3] = (cov * 255.0) as u8;
+        }
+    }
+    rgba
+}
+
+/// Cursor's cube mark (viewBox 0 0 466.73 532.09).
+const CURSOR_PATH: &str = "M457.43 125.94 244.42 2.96a22.13 22.13 0 0 0-22.12 0L9.3 125.94C3.55 129.26 0 135.4 0 142.05v247.99c0 6.65 3.55 12.79 9.3 16.11l213.01 122.98a22.13 22.13 0 0 0 22.12 0l213.01-122.98c5.75-3.32 9.3-9.46 9.3-16.11V142.05c0-6.65-3.55-12.79-9.3-16.11zm-13.38 26.05L238.42 508.15c-1.39 2.4-5.06 1.42-5.06-1.36V273.58c0-4.66-2.49-8.97-6.53-11.31L24.87 145.67c-2.4-1.39-1.42-5.06 1.36-5.06h411.26c5.84 0 9.49 6.33 6.57 11.39h-.01Z";
+
+fn cursor_rgba() -> Vec<u8> {
+    // Centre the narrower-than-tall viewBox in the square raster.
+    let dx = (532.09 - 466.73) / 2.0;
+    let edges: Vec<((f64, f64), (f64, f64))> = flatten(CURSOR_PATH)
+        .into_iter()
+        .map(|((x1, y1), (x2, y2))| ((x1 + dx, y1), (x2 + dx, y2)))
+        .collect();
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for j in 0..SIZE {
+        for i in 0..SIZE {
+            let cov = coverage(&edges, i, j, SIZE as f64 / 532.09);
+            let k = ((j * SIZE + i) * 4) as usize;
+            if cov > 0.0 {
+                rgba[k..k + 3].copy_from_slice(&CODEX_BRAND);
+            }
+            rgba[k + 3] = (cov * 255.0) as u8;
+        }
+    }
+    rgba
+}
 
 fn claude_rgba() -> Vec<u8> {
     let edges = flatten(CLAUDE_PATH);
@@ -177,72 +229,6 @@ fn coverage(edges: &[((f64, f64), (f64, f64))], i: u32, j: u32, scale: f64) -> f
     n as f32 / 4.0
 }
 
-/// Appends an elliptical arc segment chain from `from` to `end`
-/// (endpoint parameterization, SVG spec F.6.5), subdivided into
-/// eighth-turn steps at most.
-fn arc(
-    edges: &mut Vec<((f64, f64), (f64, f64))>,
-    from: (f64, f64),
-    mut rx: f64,
-    mut ry: f64,
-    rot: f64,
-    large: bool,
-    sweep: bool,
-    end: (f64, f64),
-) {
-    let pt = |x: f64, y: f64, p: (f64, f64)| {
-        let (s, c) = rot.sin_cos();
-        (p.0 + c * x - s * y, p.1 + s * x + c * y)
-    };
-    let unrot = |p: (f64, f64)| {
-        let (s, c) = rot.sin_cos();
-        (c * p.0 + s * p.1, -s * p.0 + c * p.1)
-    };
-    // Half the endpoint difference, in the ellipse's rotated frame.
-    let d = unrot(((from.0 - end.0) / 2.0, (from.1 - end.1) / 2.0));
-    // Scale radii up until the ellipse reaches both endpoints.
-    let lambda = (d.0 * d.0) / (rx * rx) + (d.1 * d.1) / (ry * ry);
-    if lambda > 1.0 {
-        let s = lambda.sqrt();
-        rx *= s;
-        ry *= s;
-    }
-    if rx == 0.0 || ry == 0.0 || from == end {
-        edges.push((from, end));
-        return;
-    }
-    let num = ((rx * rx * ry * ry - rx * rx * d.1 * d.1 - ry * ry * d.0 * d.0)
-        / (rx * rx * d.1 * d.1 + ry * ry * d.0 * d.0))
-        .max(0.0)
-        .sqrt();
-    let sign = if large != sweep { 1.0 } else { -1.0 };
-    let c = (sign * num * rx * d.1 / ry, -sign * num * ry * d.0 / rx);
-    let center = pt(c.0, c.1, ((from.0 + end.0) / 2.0, (from.1 + end.1) / 2.0));
-    // Endpoint vectors in the ellipse frame, normalized to unit length.
-    let start_v = unrot(
-        ((from.0 - center.0) / rx, (from.1 - center.1) / ry),
-    );
-    let end_v = unrot(((end.0 - center.0) / rx, (end.1 - center.1) / ry));
-    // Signed sweep from the start vector to the end vector.
-    let mut delta = (start_v.0 * end_v.1 - start_v.1 * end_v.0)
-        .atan2(start_v.0 * end_v.0 + start_v.1 * end_v.1);
-    if !sweep && delta > 0.0 {
-        delta -= 2.0 * std::f64::consts::PI;
-    } else if sweep && delta < 0.0 {
-        delta += 2.0 * std::f64::consts::PI;
-    }
-    let steps = ((delta.abs() / (std::f64::consts::PI / 8.0)).ceil() as usize).max(1);
-    let start_angle = start_v.1.atan2(start_v.0);
-    let mut pos = from;
-    for s in 1..=steps {
-        let a = start_angle + delta * (s as f64 / steps as f64);
-        let on_ellipse = pt(rx * a.cos(), ry * a.sin(), center);
-        let next = if s == steps { end } else { on_ellipse };
-        edges.push((pos, next));
-        pos = next;
-    }
-}
-
 /// Even-odd point-in-fill over flattened segments (subpaths closed).
 fn inside(edges: &[((f64, f64), (f64, f64))], x: f64, y: f64) -> bool {
     let mut crossings = false;
@@ -258,8 +244,10 @@ fn inside(edges: &[((f64, f64), (f64, f64))], x: f64, y: f64) -> bool {
 }
 
 /// Flattens SVG path data (`M m L l H h V v C c Q q T t A a Z z`, implicit
-/// repeats included) into line segments; curves are subdivided. Numbers
-/// follow SVG rules, so `.5-.5` scans as two numbers.
+/// repeats included) into line segments; curves and elliptical arcs are
+/// subdivided. Numbers follow SVG rules, so `.5-.5` scans as two numbers;
+/// arc flags are single digits and may be packed against neighbouring
+/// numbers.
 fn flatten(d: &str) -> Vec<((f64, f64), (f64, f64))> {
     let b = d.as_bytes();
     let mut i = 0usize;
@@ -380,19 +368,83 @@ fn flatten(d: &str) -> Vec<((f64, f64), (f64, f64))> {
                 }
                 pos = end;
             }
-            b'A' => {
-                let rx = num(b, &mut i).abs();
-                let ry = num(b, &mut i).abs();
-                let rot = num(b, &mut i).to_radians();
-                let large = num(b, &mut i) != 0.0;
-                let sweep = num(b, &mut i) != 0.0;
-                let end = (p(num(b, &mut i), pos.0), p(num(b, &mut i), pos.1));
-                arc(&mut edges, pos, rx, ry, rot, large, sweep, end);
-                pos = end;
-            }
             b'Z' => {
                 edges.push((pos, start));
                 pos = start;
+            }
+            b'A' => {
+                let mut rx = num(b, &mut i).abs();
+                let mut ry = num(b, &mut i).abs();
+                let phi = num(b, &mut i).to_radians();
+                // Arc flags are exactly one digit each, possibly packed.
+                let flag = |i: &mut usize| {
+                    while *i < b.len() && matches!(b[*i], b' ' | b',' | b'\n' | b'\t' | b'\r') {
+                        *i += 1;
+                    }
+                    let f = *i < b.len() && b[*i] == b'1';
+                    *i += 1;
+                    f
+                };
+                let large = flag(&mut i);
+                let sweep = flag(&mut i);
+                let end = (p(num(b, &mut i), pos.0), p(num(b, &mut i), pos.1));
+                if rx == 0.0 || ry == 0.0 || end == pos {
+                    edges.push((pos, end));
+                    pos = end;
+                } else {
+                    // Endpoint-to-centre parameterization (SVG spec F.6.5).
+                    let (sin_p, cos_p) = phi.sin_cos();
+                    let dx = (pos.0 - end.0) / 2.0;
+                    let dy = (pos.1 - end.1) / 2.0;
+                    let x1p = cos_p * dx + sin_p * dy;
+                    let y1p = -sin_p * dx + cos_p * dy;
+                    let lam = x1p * x1p / (rx * rx) + y1p * y1p / (ry * ry);
+                    if lam > 1.0 {
+                        let s = lam.sqrt();
+                        rx *= s;
+                        ry *= s;
+                    }
+                    let num_c = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
+                    let den_c = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+                    let coef = (num_c.max(0.0) / den_c).sqrt() * if large != sweep { 1.0 } else { -1.0 };
+                    let cxp = coef * rx * y1p / ry;
+                    let cyp = coef * -ry * x1p / rx;
+                    let cx = cos_p * cxp - sin_p * cyp + (pos.0 + end.0) / 2.0;
+                    let cy = sin_p * cxp + cos_p * cyp + (pos.1 + end.1) / 2.0;
+                    let angle = |ux: f64, uy: f64, vx: f64, vy: f64| {
+                        let d = ((ux * vx + uy * vy)
+                            / ((ux * ux + uy * uy).sqrt() * (vx * vx + vy * vy).sqrt()))
+                        .clamp(-1.0, 1.0);
+                        let a = d.acos();
+                        if ux * vy - uy * vx < 0.0 {
+                            -a
+                        } else {
+                            a
+                        }
+                    };
+                    let th1 = angle(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+                    let mut dth = angle((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+                    while dth < 0.0 {
+                        dth += std::f64::consts::TAU;
+                    }
+                    while dth >= std::f64::consts::TAU {
+                        dth -= std::f64::consts::TAU;
+                    }
+                    if !sweep && dth > 0.0 {
+                        dth -= std::f64::consts::TAU;
+                    }
+                    let steps = ((dth.abs() / (std::f64::consts::PI / 24.0)).ceil() as usize).clamp(2, 48);
+                    for s in 1..=steps {
+                        let th = th1 + dth * s as f64 / steps as f64;
+                        let pt = (
+                            cx + cos_p * rx * th.cos() - sin_p * ry * th.sin(),
+                            cy + sin_p * rx * th.cos() + cos_p * ry * th.sin(),
+                        );
+                        edges.push((pos, pt));
+                        pos = pt;
+                    }
+                    pos = end;
+                }
             }
             _ => {}
         }
@@ -439,6 +491,34 @@ mod tests {
         // Rounded corner is outside the square; empty interior is the bg.
         assert_eq!(pic.pixel(0, 0)[3], 0);
         assert_eq!(pic.pixel(24, 6), [0x0F, 0x0A, 0x14, 255]);
+    }
+
+    #[test]
+    fn codex_mark_is_filled_at_top_and_empty_at_corners() {
+        let pic = generate(Kind::Codex, 1);
+        assert_eq!(pic.name, "icon:codex");
+        // Top band of the knot (viewBox ~(12, 1.75)).
+        assert_eq!(pic.pixel(24, 3), [0xFF, 0xFF, 0xFF, 255]);
+        assert_eq!(pic.pixel(0, 0)[3], 0);
+        assert_eq!(pic.pixel(47, 0)[3], 0);
+        // Arcs subdivide into many in-bounds segments.
+        let edges = flatten(CODEX_PATH);
+        assert!(edges.len() > 200);
+        for ((x1, y1), (x2, y2)) in &edges {
+            assert!(x1.abs() <= 25.0 && x2.abs() <= 25.0 && y1.abs() <= 25.0 && y2.abs() <= 25.0);
+        }
+    }
+
+    #[test]
+    fn cursor_mark_is_filled_on_the_left_face_and_empty_at_corners() {
+        let pic = generate(Kind::Cursor, 1);
+        assert_eq!(pic.name, "icon:cursor");
+        // Left face of the cube (viewBox ~(133, 250) after centring).
+        assert_eq!(pic.pixel(12, 22), [0xFF, 0xFF, 0xFF, 255]);
+        assert_eq!(pic.pixel(0, 0)[3], 0);
+        assert_eq!(pic.pixel(47, 0)[3], 0);
+        assert_eq!(pic.pixel(0, 47)[3], 0);
+        assert_eq!(pic.pixel(47, 47)[3], 0);
     }
 
     #[test]

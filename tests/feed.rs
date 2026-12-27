@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use go_teams::feed::Feed;
 use go_teams::model;
 use go_teams::source::Kind;
-use go_teams::sources::{Claude, Omp};
+use go_teams::sources::{Claude, Codex, Cursor, Omp};
 use go_teams::status::State;
 
 fn fake_proc(root: &Path, pid: u32, argv: &[&str], cwd: &str) -> PathBuf {
@@ -308,4 +308,108 @@ fn poll_mixes_sources_with_distinct_kinds() {
     f.poll().unwrap();
     assert_eq!(f.live()[2].session.records.len(), 3);
     assert_eq!(f.live()[2].session.last.role, "user");
+}
+
+/// A Codex session flows through the same feed and fold: the process
+/// claims the rollout whose session_meta cwd matches, token deltas land
+/// on the turn_context model, and earlier/label delegate to the source.
+#[test]
+fn poll_reads_codex_rollout() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("codex-home");
+    let rollout = home
+        .join("sessions/2026/12/24")
+        .join("rollout-2026-12-24T01-00-00-44444444-4444-4444-4444-444444444444.jsonl");
+    write(
+        &rollout,
+        &[
+            r#"{"timestamp":"2026-12-24T00:00:00Z","type":"session_meta","payload":{"id":"44444444-4444-4444-4444-444444444444","cwd":"/app/z"}}"#.into(),
+            r#"{"timestamp":"2026-12-24T00:01:00Z","type":"turn_context","payload":{"cwd":"/app/z","model":"gpt-x"}}"#.into(),
+            r#"{"timestamp":"2026-12-24T00:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"codex hi"}]}}"#.into(),
+            r#"{"timestamp":"2026-12-24T00:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":12},"last_token_usage":{"total_tokens":12}}}}"#.into(),
+            r#"{"timestamp":"2026-12-24T00:02:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"codex hello"}]}}"#.into(),
+        ],
+    );
+    let proc_root = root.path().join("proc");
+    fake_proc(&proc_root, 4243, &["codex"], "/app/z");
+
+    let mut f = Feed::new(vec![Box::new(Codex::new(&proc_root, &home))]);
+    f.poll().unwrap();
+
+    let live = f.live();
+    assert_eq!(live.len(), 1);
+    let s = &live[0];
+    assert_eq!(s.kind, Kind::Codex);
+    assert_eq!(s.pid, 4243);
+    assert_eq!(s.session.id, "44444444-4444-4444-4444-444444444444");
+    assert_eq!(s.session.model, "gpt-x");
+    assert_eq!(s.session.model_tokens["gpt-x"], 12);
+    let texts: Vec<&str> = s.session.records.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(texts, ["codex hi", "codex hello"]);
+
+    let agents = model::fold_with(live, f.subs(), SystemTime::now());
+    assert_eq!(agents[0].key, "codex:44444444-4444-4444-4444-444444444444");
+    assert_eq!(agents[0].state, State::Waiting);
+    assert!(f.earlier(Kind::Codex, "/app/z", &s.path).is_empty());
+    assert_eq!(f.label(Kind::Codex, &rollout), "codex hi");
+
+    append(
+        &rollout,
+        r#"{"timestamp":"2026-12-24T00:03:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"again"}]}}"#,
+    );
+    f.poll().unwrap();
+    assert_eq!(f.live()[0].session.records.len(), 3);
+    assert_eq!(f.live()[0].session.last.role, "user");
+}
+
+/// A Cursor Agent CLI session flows through the same feed and fold: the
+/// `agent` process claims the newest mirror in its slug directory, the
+/// prompt envelope is unwrapped, and appends arrive on the next poll.
+#[test]
+fn poll_reads_cursor_transcript() {
+    let root = tempfile::tempdir().unwrap();
+    let projects = root.path().join("projects");
+    let chats = root.path().join("chats");
+    let id = "66666666-6666-6666-6666-666666666666";
+    let file = projects
+        .join("app-z")
+        .join("agent-transcripts")
+        .join(id)
+        .join(format!("{id}.jsonl"));
+    write(
+        &file,
+        &[
+            r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Thursday, Sep 3, 2026, 6:52 AM (UTC-7)</timestamp><user_query>cursor hi</user_query>"}]}}"#.into(),
+            r#"{"role":"assistant","message":{"content":[{"type":"text","text":"cursor hello"}]}}"#.into(),
+            r#"{"type":"turn_ended"}"#.into(),
+        ],
+    );
+    let proc_root = root.path().join("proc");
+    fake_proc(&proc_root, 4244, &["agent"], "/app/z");
+
+    let mut f = Feed::new(vec![Box::new(Cursor::new(&proc_root, &projects, &chats))]);
+    f.poll().unwrap();
+
+    let live = f.live();
+    assert_eq!(live.len(), 1);
+    let s = &live[0];
+    assert_eq!(s.kind, Kind::Cursor);
+    assert_eq!(s.pid, 4244);
+    assert_eq!(s.session.id, id);
+    let texts: Vec<&str> = s.session.records.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(texts, ["cursor hi", "cursor hello"]);
+    assert_eq!(s.session.records[0].time.map(|t| t.to_rfc3339()), Some("2026-09-03T06:52:00-07:00".into()));
+
+    let agents = model::fold_with(live, f.subs(), SystemTime::now());
+    assert_eq!(agents[0].key, format!("cursor:{id}"));
+    assert_eq!(agents[0].state, State::Waiting);
+    assert_eq!(f.label(Kind::Cursor, &file), "cursor hi");
+
+    append(
+        &file,
+        r#"{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Shell","input":{"command":"ls"}}]}}"#,
+    );
+    f.poll().unwrap();
+    assert_eq!(f.live()[0].session.last.role, "assistant");
+    assert!(f.live()[0].session.last.tool_calls);
 }
