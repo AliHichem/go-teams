@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, FixedOffset};
 use go_teams::feed::Feed;
 use go_teams::model::{self, Agent};
-use go_teams::sources::{Claude, Omp};
+use go_teams::sources::{Claude, Gemini, Omp};
 
 const USAGE: &str = "usage: go-teams [-print] [-tail N]";
 
@@ -82,10 +82,23 @@ fn claude_config_dir() -> PathBuf {
     PathBuf::from(home).join(".claude")
 }
 
+/// Gemini's home: $GEMINI_CLI_HOME or ~/.gemini.
+fn gemini_home_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("GEMINI_CLI_HOME") {
+        if !d.is_empty() {
+            return PathBuf::from(d);
+        }
+    }
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    PathBuf::from(home).join(".gemini")
+}
+
 /// The feed over every supported source. omp: processes under /proc,
 /// transcripts resolved through ~/.omp/agent/terminal-sessions, kept
 /// under ~/.omp/agent/sessions. Claude: `claude` processes under /proc,
-/// transcripts under ~/.claude/projects (see sources::claude).
+/// transcripts under ~/.claude/projects (see sources::claude). Gemini:
+/// `gemini` processes under /proc, chats under ~/.gemini/tmp (see
+/// sources::gemini).
 fn new_feed() -> Feed {
     Feed::new(vec![
         Box::new(Omp::new(
@@ -94,6 +107,7 @@ fn new_feed() -> Feed {
             omp_agent_dir().join("sessions"),
         )),
         Box::new(Claude::new("/proc", claude_config_dir().join("projects"))),
+        Box::new(Gemini::new("/proc", gemini_home_dir())),
     ])
 }
 

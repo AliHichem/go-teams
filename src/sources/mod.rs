@@ -3,7 +3,9 @@
 //! registers the supported ones.
 
 pub mod claude;
+pub mod gemini;
 pub mod omp;
 
 pub use claude::Claude;
+pub use gemini::Gemini;
 pub use omp::Omp;
