@@ -9,6 +9,7 @@
 //! transcript messages appear, without a restart.
 
 mod avatar;
+mod icon;
 mod kitty;
 mod text;
 mod view;
@@ -571,6 +572,17 @@ impl App {
                 self.pics.push(avatar::generate(&dir, id));
             }
         }
+        // Vendor icons before agent names, one picture per kind present.
+        let mut kinds: Vec<crate::source::Kind> =
+            self.agents.iter().map(|a| a.kind).collect();
+        kinds.dedup();
+        for kind in kinds {
+            let name = icon::name(kind);
+            if !self.pics.iter().any(|p| p.name == name) {
+                let id = (self.id_base << 24) | (self.pics.len() as u32 + 1);
+                self.pics.push(icon::generate(kind, id));
+            }
+        }
     }
 
     /// Draws the current view into `frame`.
@@ -742,6 +754,29 @@ mod tests {
         placements.iter().any(|p| {
             p.name == name && p.col == col && p.row == row && p.cols == cols && p.rows == rows
         })
+    }
+
+    #[test]
+    fn vendor_icon_sits_before_the_name() {
+        let mut app = board_app();
+        app.agents[0].kind = crate::source::Kind::Claude;
+        let _ = render_buffer(&mut app, 120, 40);
+        let icon = app
+            .placements
+            .iter()
+            .find(|p| p.name == "icon:claude")
+            .expect("claude icon placed");
+        assert_eq!((icon.cols, icon.rows), (2, 1));
+        // Immediately right of the first card's avatar, on its name row.
+        let avatar = app
+            .placements
+            .iter()
+            .find(|p| p.name == app.agents[0].dir())
+            .expect("avatar placed");
+        assert_eq!(icon.row, avatar.row);
+        assert_eq!(icon.col, avatar.col + 5);
+        // The omp icon is placed for the remaining cards.
+        assert!(app.placements.iter().any(|p| p.name == "icon:omp"));
     }
 
     #[test]

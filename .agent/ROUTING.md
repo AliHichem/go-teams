@@ -15,6 +15,7 @@ STATE | src/status.rs (working / waiting / idle)
 TUI | src/tui/mod.rs package doc (state, keys, poll loop, run) ; then src/tui/view.rs for layout, agent cards, chat and details
 TEXT | src/tui/text.rs (clip, one_line, preview, stamp, wrap, fnv1a)
 AVATARS | src/tui/avatar.rs (procedural generator, placement, half blocks)
+ICONS | src/tui/icon.rs (vendor marks rasterized from SVG paths: Claude starburst, omp M; placement before agent names)
 KITTY | src/tui/kitty.rs (env detection, runtime Kitty query, upload, placement, cleanup)
 DECISIONS | .agent/context/RUST.md (stack, layout parity, Kitty placement, fallbacks, colour policy)
 TESTS | src/**/*.rs `#[cfg(test)]` modules: tail, status, sources/omp, text, kitty, tui ; integration: tests/feed.rs (fake /proc + tempdir transcripts through Feed::poll → model::fold)

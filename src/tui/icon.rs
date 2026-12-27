@@ -1,0 +1,286 @@
+//! Vendor icons shown before each agent's name: the actual Claude and omp
+//! marks, rasterized from their SVG path data into small RGBA pictures
+//! ([`super::avatar::Avatar`]) placed 2×1 cells — a square-pixel block at
+//! terminal cell aspect — between the avatar and the name. With Kitty
+//! they're placed as images; without, the half-block fallback samples them
+//! like avatars. Marks: Claude's starburst from Simple Icons (CC0,
+//! fill #D97757) and omp's "M" from omp.sh's favicon (can1357/oh-my-pi,
+//! MIT; pink→purple→cyan gradient on a dark rounded square).
+
+use crate::source::Kind;
+use crate::tui::avatar::{inside_rounded, Avatar};
+
+/// Icon slot size in cells: 2×1 cells ≈ square pixels at terminal aspect.
+pub const ICON_COLS: i32 = 2;
+pub const ICON_ROWS: i32 = 1;
+
+/// Raster size in pixels.
+const SIZE: u32 = 48;
+
+/// Picture name identifying a kind's icon in the app's picture cache.
+pub fn name(kind: Kind) -> String {
+    format!("icon:{}", kind.as_str())
+}
+
+/// Rasterizes `kind`'s mark into a picture under [`name`] with Kitty `id`.
+pub fn generate(kind: Kind, id: u32) -> Avatar {
+    let rgba = match kind {
+        Kind::Claude => claude_rgba(),
+        Kind::Omp => omp_rgba(),
+    };
+    Avatar { name: name(kind), id, width: SIZE, height: SIZE, rgba }
+}
+
+const CLAUDE_BRAND: [u8; 3] = [0xD9, 0x77, 0x57];
+
+/// Claude's starburst path (viewBox 0 0 24 24), from Simple Icons.
+const CLAUDE_PATH: &str = concat!(
+    "m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.69",
+    "57.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.521",
+    "4.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z",
+);
+
+/// omp's "M" path (viewBox 0 0 64 64), from omp.sh's favicon.
+const OMP_PATH: &str = "M10 14h45v9h-9v33h-9V23h-9v22h-9V23h-9z";
+const OMP_BG: [u8; 3] = [0x0F, 0x0A, 0x14];
+const OMP_STOPS: [(f64, [u8; 3]); 3] = [
+    (0.0, [0xF8, 0x4F, 0xCC]),
+    (0.5, [0x93, 0x62, 0xF4]),
+    (1.0, [0x00, 0xDB, 0xE4]),
+];
+
+fn claude_rgba() -> Vec<u8> {
+    let edges = flatten(CLAUDE_PATH);
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for j in 0..SIZE {
+        for i in 0..SIZE {
+            let cov = coverage(&edges, i, j, SIZE as f64 / 24.0);
+            let k = ((j * SIZE + i) * 4) as usize;
+            // Zero RGB where fully transparent: the half-block fallback
+            // ignores alpha, so brand-coloured corners would render solid.
+            if cov > 0.0 {
+                rgba[k..k + 3].copy_from_slice(&CLAUDE_BRAND);
+            }
+            rgba[k + 3] = (cov * 255.0) as u8;
+        }
+    }
+    rgba
+}
+
+fn omp_rgba() -> Vec<u8> {
+    let edges = flatten(OMP_PATH);
+    let scale = SIZE as f64 / 64.0;
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for j in 0..SIZE {
+        for i in 0..SIZE {
+            let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+            for sy in [-0.25f64, 0.25] {
+                for sx in [-0.25f64, 0.25] {
+                    let x = (i as f64 + 0.5 + sx) / scale;
+                    let y = (j as f64 + 0.5 + sy) / scale;
+                    if !inside_rounded(x, y, 64.0, 64.0, 12.0) {
+                        continue;
+                    }
+                    let c = if inside(&edges, x, y) {
+                        gradient(x, y)
+                    } else {
+                        OMP_BG
+                    };
+                    r += c[0] as u32;
+                    g += c[1] as u32;
+                    b += c[2] as u32;
+                    n += 1;
+                }
+            }
+            let k = ((j * SIZE + i) * 4) as usize;
+            if n > 0 {
+                rgba[k] = (r / n) as u8;
+                rgba[k + 1] = (g / n) as u8;
+                rgba[k + 2] = (b / n) as u8;
+                rgba[k + 3] = (n as f32 / 4.0 * 255.0) as u8;
+            }
+        }
+    }
+    rgba
+}
+
+/// Brand gradient at viewBox point (x, y): stops along the (1, 1) diagonal.
+fn gradient(x: f64, y: f64) -> [u8; 3] {
+    let t = ((x + y) / 128.0).clamp(0.0, 1.0);
+    let (t0, c0, t1, c1) = if t < 0.5 {
+        (OMP_STOPS[0].0, OMP_STOPS[0].1, OMP_STOPS[1].0, OMP_STOPS[1].1)
+    } else {
+        (OMP_STOPS[1].0, OMP_STOPS[1].1, OMP_STOPS[2].0, OMP_STOPS[2].1)
+    };
+    let f = ((t - t0) / (t1 - t0)) as f32;
+    let mut out = [0u8; 3];
+    for c in 0..3 {
+        out[c] = (c0[c] as f32 + f * (c1[c] as f32 - c0[c] as f32)).round() as u8;
+    }
+    out
+}
+
+/// Fraction of pixel (i, j), rasterized at `scale` px per viewBox unit,
+/// covered by the filled edges (2×2 supersampling).
+fn coverage(edges: &[((f64, f64), (f64, f64))], i: u32, j: u32, scale: f64) -> f32 {
+    let mut n = 0;
+    for sy in [-0.25f64, 0.25] {
+        for sx in [-0.25f64, 0.25] {
+            let x = (i as f64 + 0.5 + sx) / scale;
+            let y = (j as f64 + 0.5 + sy) / scale;
+            if inside(edges, x, y) {
+                n += 1;
+            }
+        }
+    }
+    n as f32 / 4.0
+}
+
+/// Even-odd point-in-fill over flattened segments (subpaths closed).
+fn inside(edges: &[((f64, f64), (f64, f64))], x: f64, y: f64) -> bool {
+    let mut crossings = false;
+    for &((x1, y1), (x2, y2)) in edges {
+        if (y1 > y) != (y2 > y) {
+            let xi = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
+            if x < xi {
+                crossings = !crossings;
+            }
+        }
+    }
+    crossings
+}
+
+/// Flattens SVG path data (`M m L l H h V v C c Z z`, implicit repeats
+/// included) into line segments; cubics are subdivided. Numbers follow SVG
+/// rules, so `.5-.5` scans as two numbers.
+fn flatten(d: &str) -> Vec<((f64, f64), (f64, f64))> {
+    let b = d.as_bytes();
+    let mut i = 0usize;
+    let mut pos = (0.0f64, 0.0f64);
+    let mut start = pos;
+    let mut cmd = b' ';
+    let mut edges = Vec::new();
+    let num = |b: &[u8], i: &mut usize| -> f64 {
+        while *i < b.len() && matches!(b[*i], b' ' | b',' | b'\n' | b'\t' | b'\r') {
+            *i += 1;
+        }
+        let from = *i;
+        while *i < b.len() && (b[*i].is_ascii_digit() || matches!(b[*i], b'.' | b'-' | b'+')) {
+            if (*i > from && matches!(b[*i], b'-' | b'+')) || (b[*i] == b'.' && b[from..*i].contains(&b'.')) {
+                break;
+            }
+            *i += 1;
+        }
+        d[from..*i].parse().unwrap_or(0.0)
+    };
+    let has_num = |b: &[u8], i: usize| {
+        i < b.len() && (b[i].is_ascii_digit() || matches!(b[i], b'.' | b'-' | b'+'))
+    };
+    while i < b.len() {
+        if matches!(b[i], b' ' | b',' | b'\n' | b'\t' | b'\r') {
+            i += 1;
+            continue;
+        }
+        if b[i].is_ascii_alphabetic() {
+            cmd = b[i];
+            i += 1;
+            // Z/z take no arguments; the next command (or number, invalid)
+            // is handled by the loop.
+            if matches!(cmd, b'Z' | b'z') {
+                edges.push((pos, start));
+                pos = start;
+                continue;
+            }
+            continue;
+        }
+        if !has_num(b, i) {
+            i += 1;
+            continue;
+        }
+        let rel = cmd.is_ascii_lowercase();
+        let p = |v: f64, base: f64| if rel { base + v } else { v };
+        match cmd.to_ascii_uppercase() {
+            b'M' => {
+                pos = (p(num(b, &mut i), pos.0), p(num(b, &mut i), pos.1));
+                start = pos;
+                cmd = if rel { b'l' } else { b'L' };
+            }
+            b'L' => {
+                let next = (p(num(b, &mut i), pos.0), p(num(b, &mut i), pos.1));
+                edges.push((pos, next));
+                pos = next;
+            }
+            b'H' => {
+                let next = (p(num(b, &mut i), pos.0), pos.1);
+                edges.push((pos, next));
+                pos = next;
+            }
+            b'V' => {
+                let next = (pos.0, p(num(b, &mut i), pos.1));
+                edges.push((pos, next));
+                pos = next;
+            }
+            b'C' => {
+                let c1 = (p(num(b, &mut i), pos.0), p(num(b, &mut i), pos.1));
+                let c2 = (p(num(b, &mut i), pos.0), p(num(b, &mut i), pos.1));
+                let end = (p(num(b, &mut i), pos.0), p(num(b, &mut i), pos.1));
+                for s in 1..=12 {
+                    let t = s as f64 / 12.0;
+                    let u = 1.0 - t;
+                    let pt = (
+                        u * u * u * pos.0 + 3.0 * u * u * t * c1.0 + 3.0 * u * t * t * c2.0 + t * t * t * end.0,
+                        u * u * u * pos.1 + 3.0 * u * u * t * c1.1 + 3.0 * u * t * t * c2.1 + t * t * t * end.1,
+                    );
+                    edges.push((pos, pt));
+                    pos = pt;
+                }
+                pos = end;
+            }
+            b'Z' => {
+                edges.push((pos, start));
+                pos = start;
+            }
+            _ => {}
+        }
+    }
+    edges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_mark_is_filled_at_center_and_empty_at_corners() {
+        let pic = generate(Kind::Claude, 1);
+        assert_eq!(pic.name, "icon:claude");
+        assert_eq!(pic.pixel(24, 24), [0xD9, 0x77, 0x57, 255]);
+        assert_eq!(pic.pixel(0, 0)[3], 0);
+        assert_eq!(pic.pixel(47, 0)[3], 0);
+    }
+
+    #[test]
+    fn omp_mark_has_gradient_m_on_dark_rounded_square() {
+        let pic = generate(Kind::Omp, 1);
+        assert_eq!(pic.name, "icon:omp");
+        // Inside the M's left stem (viewBox ~(23, 40); the top bar overhangs
+        // the stems): gradient, not bg.
+        let stem = pic.pixel(17, 30);
+        assert_eq!(stem[3], 255);
+        assert!(stem[0] > 120 && stem[2] > 200, "stem pixel {stem:?}");
+        // Rounded corner is outside the square; empty interior is the bg.
+        assert_eq!(pic.pixel(0, 0)[3], 0);
+        assert_eq!(pic.pixel(24, 6), [0x0F, 0x0A, 0x14, 255]);
+    }
+
+    #[test]
+    fn flatten_handles_relative_commands_and_cubics() {
+        let edges = flatten(CLAUDE_PATH);
+        assert!(edges.len() > 100);
+        for ((x1, y1), (x2, y2)) in &edges {
+            assert!(x1.abs() <= 25.0 && x2.abs() <= 25.0 && y1.abs() <= 25.0 && y2.abs() <= 25.0);
+        }
+        let omp_edges = flatten(OMP_PATH);
+        assert!(omp_edges.len() >= 8);
+    }
+}

@@ -22,6 +22,7 @@ use ratatui::Frame;
 use super::avatar::{
     self, Placement, Slot, AVATAR_COLS, AVATAR_ROWS, MINI_AVATAR_COLS, MINI_AVATAR_ROWS,
 };
+use super::icon::{self, ICON_COLS, ICON_ROWS};
 use super::text::{clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap};
 use super::{
     App, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_STATS, HINTS_TIMELINE,
@@ -809,7 +810,9 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 );
                 if card.width > 0 {
                     let w = card.width as i32;
-                    let pad = " ".repeat(AVATAR_COLS as usize + 1);
+                    // Avatar, gap, vendor icon, gap: the name starts after
+                    // all three (the icon picture sits in its 2 cells).
+                    let pad = " ".repeat(AVATAR_COLS as usize + ICON_COLS as usize + 2);
                     // Fixed right-hand columns for every card: badge right-
                     // aligned in its column, model left-aligned after it, so
                     // the invisible table lines up across cards regardless of
@@ -855,6 +858,22 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     };
                     imgs.extend(avatar::place_in(
                         &[slot],
+                        card.x as i32,
+                        card.y as i32,
+                        card.width as i32,
+                        card.height as i32,
+                        &app.pics,
+                    ));
+                    // Vendor icon before the name, on the name row.
+                    let icon_slot = Slot {
+                        name: icon::name(ag.kind),
+                        x: AVATAR_COLS + 1,
+                        y: 0,
+                        cols: ICON_COLS,
+                        rows: ICON_ROWS,
+                    };
+                    imgs.extend(avatar::place_in(
+                        &[icon_slot],
                         card.x as i32,
                         card.y as i32,
                         card.width as i32,

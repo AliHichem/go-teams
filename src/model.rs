@@ -182,6 +182,19 @@ pub fn tree(root: &Session, sessions: &std::collections::HashMap<String, Session
     build(&root.path, sessions, now, &mut seen)
 }
 
+/// The part of the agent's key after the kind prefix (and after `pid:` for
+/// process-only agents), first eight characters: the shortest suffix that
+/// still tells same-named agents apart. The vendor itself is shown by the
+/// icon picture before the name (see `tui::icon`), not by this text.
+fn discriminator(a: &Agent) -> String {
+    let rest = a
+        .key
+        .strip_prefix(&format!("{}:", a.kind.as_str()))
+        .unwrap_or(&a.key);
+    let rest = rest.strip_prefix("pid:").unwrap_or(rest);
+    rest.chars().take(8).collect()
+}
+
 fn label(a: &Agent, level: usize) -> String {
     let base = a.dir();
     match level {
@@ -194,7 +207,7 @@ fn label(a: &Agent, level: usize) -> String {
             Some(parent) => format!("{parent}/{base}"),
             None => base.to_string(),
         },
-        _ => format!("{base} {}", a.key.chars().take(8).collect::<String>()),
+        _ => format!("{base} {}", discriminator(a)),
     }
 }
 
@@ -269,6 +282,18 @@ mod tests {
         assert_eq!(subs[0].subs[0].name, "C");
         assert_eq!(subs[1].name, "B");
         assert_eq!(subs[1].state, State::Working);
+    }
+
+    #[test]
+    fn label_shows_clean_discriminator() {
+        let omp = agent("omp:01a2b594-2656-7125", "/app/w/src");
+        assert_eq!(label(&omp, 2), "src 01a2b594");
+        let mut claude_pid = agent("claude:pid:777187", "/app/w/src");
+        claude_pid.kind = Kind::Claude;
+        assert_eq!(label(&claude_pid, 2), "src 777187");
+        let mut claude_sess = agent("claude:33333333-3333", "/app/w/src");
+        claude_sess.kind = Kind::Claude;
+        assert_eq!(label(&claude_sess, 2), "src 33333333");
     }
 
     #[test]
