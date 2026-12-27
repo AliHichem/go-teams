@@ -24,7 +24,7 @@ use super::avatar::{
 };
 use super::text::{clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap};
 use super::{
-    App, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_HISTORY, HINTS_SESSION, HINTS_TIMELINE,
+    App, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_STATS, HINTS_TIMELINE,
     HIST_VISIBLE, SESSION_W, STACK_BELOW,
 };
 use crate::model::Agent;
@@ -79,7 +79,8 @@ impl Section {
     fn of(focus: Focus) -> Section {
         match focus {
             Focus::Agents => Section::Agents,
-            Focus::Chat | Focus::History | Focus::Session => Section::Conversation,
+            Focus::Conversation => Section::Conversation,
+            Focus::Stats => Section::Stats,
             Focus::Timeline => Section::Timeline,
         }
     }
@@ -247,9 +248,8 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
         );
     }
     let hints = match app.focus {
-        Focus::Chat => HINTS_CHAT,
-        Focus::History => HINTS_HISTORY,
-        Focus::Session => HINTS_SESSION,
+        Focus::Conversation => HINTS_CHAT,
+        Focus::Stats => HINTS_STATS,
         Focus::Timeline => HINTS_TIMELINE,
         Focus::Agents => HINTS_BOARD,
     };
@@ -320,7 +320,7 @@ fn session_pane(
     let chat_top = gap + 1 + pad_y; // row of the conversation's header
     let chat_h = (y + h - 1 - pad_y) - chat_top; // up to the bottom padding
 
-    let focused = matches!(app.focus, Focus::History | Focus::Session | Focus::Chat);
+    let focused = app.focus == Focus::Conversation;
     let border = if focused {
         app.styles.focus_border()
     } else {
@@ -351,7 +351,7 @@ fn session_pane(
         x + w - 1,
         top,
         band,
-        Focus::Session,
+        Focus::Conversation,
         SESSION_ROWS as usize,
         band.max(0) as usize,
         app.sess_back,
@@ -383,7 +383,7 @@ fn session_pane(
         x + w - 1,
         chat_top,
         chat_h,
-        Focus::Chat,
+        Focus::Conversation,
         total,
         shown,
         first_shown,
