@@ -221,6 +221,16 @@ impl Focus {
             Focus::Timeline => Focus::Agents,
         }
     }
+
+    /// Reverse of [`Focus::next`], for Shift+Tab.
+    fn prev(self) -> Focus {
+        match self {
+            Focus::Agents => Focus::Timeline,
+            Focus::Conversation => Focus::Agents,
+            Focus::Stats => Focus::Conversation,
+            Focus::Timeline => Focus::Stats,
+        }
+    }
 }
 
 /// The TUI's state: the feed, the folded agents, the selection and focus.
@@ -437,6 +447,9 @@ impl App {
             KeyCode::Char('q') if plain => return true,
             KeyCode::Tab if plain => {
                 self.focus = self.focus.next();
+            }
+            KeyCode::BackTab => {
+                self.focus = self.focus.prev();
             }
             KeyCode::Char('c') if plain => {
                 self.focus = if self.focus == Focus::Conversation {
@@ -1277,6 +1290,16 @@ mod tests {
             Focus::Agents,
         ] {
             assert!(!press(&mut app, KeyCode::Tab));
+            assert_eq!(app.focus, want);
+        }
+        // Shift+Tab (BackTab) walks the same cycle in reverse.
+        for want in [
+            Focus::Timeline,
+            Focus::Stats,
+            Focus::Conversation,
+            Focus::Agents,
+        ] {
+            assert!(!app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)));
             assert_eq!(app.focus, want);
         }
         // c jumps to Conversation and back to Agents; esc returns to Agents.
