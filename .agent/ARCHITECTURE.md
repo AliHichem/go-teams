@@ -4,14 +4,14 @@ Single-process Rust terminal UI. Ratatui/crossterm runs the event loop in `src/t
 
 ## Modules (`src/`)
 
-- **`main.rs`** flags (`-print`, `-tail N`), snapshot printer, entry to `tui::run`.
-- **`discover.rs`** process scan of `/proc`: omp sessions with cwd and their transcript path, from omp's terminal map (`~/.omp/agent/terminal-sessions`), else the `--restore` argv path.
-- **`subagents.rs`** lists a session's subagent transcripts (`<parent-session-stem>/<Name>.jsonl` beside the parent file, `changes.jsonl` excluded); the header's `parentSession` is what `model::tree` links on.
-- **`sessions.rs`** transcript JSONL reader: `Reader::read_new`, `restarted`, `load`. Keeps `message` and `custom_message` records only. `earlier` lists the worktree's other transcripts from `sessions/<slug>/` file names (no file reads).
+- **`main.rs`** flags (`-print`, `-tail N`), snapshot printer, entry to `tui::run`; registers the supported sources with the feed.
+- **`source.rs`** the vendor seam: `Kind` (agent identity, part of every agent key), `Discovered`/`LiveSession`, and the `Source` trait — `scan` (running sessions), `reader` (a parser factory), `earlier`, `subagent_paths`, with `load`/`label` defaults for file-tailing sources.
+- **`sources/omp.rs`** the omp source: process scan of `/proc` (transcript from omp's terminal map `~/.omp/agent/terminal-sessions`, else the `--restore` argv path), the JSONL parser (keeps `message`/`custom_message` records only), `earlier` from `sessions/<slug>/` file names, and subagent listing (`<parent-session-stem>/<Name>.jsonl` beside the parent file, `changes.jsonl` excluded; the header's `parentSession` is what `model::tree` links on).
+- **`transcript.rs`** the normalized types every source produces: `Record`, `Turn`, `State` (cumulative header state), `Session`, `Earlier`, plus the `Parser`/`TranscriptReader` traits and `Reader<P>` (tail + parse + state; `restarted` resets derived state).
 - **`tail.rs`** follows appended lines once each; reports truncation via `restarted`.
-- **`feed.rs`** each `poll` rescans processes and reads new transcript lines; `live()` returns the sessions. It owns the transcript records in an `Rc<Vec<Record>>`: it clears the previous poll's sessions before reading, so appends happen in place. It also walks subagent transcripts under each live session (same `Reader` cache; unchanged files skipped by mtime) and exposes them via `subs()`.
+- **`feed.rs`** holds the registered sources; each `poll` scans every source and reads new transcript lines through its reader factory. `live()` returns the sessions (source order). It owns the readers (keyed by kind+path) and the transcript records in an `Rc<Vec<Record>>`: it clears the previous poll's sessions before reading, so appends happen in place. It also walks subagent transcripts under each live session, level by level per source (same reader cache; unchanged files skipped by mtime), and exposes them via `subs()`. `earlier`/`load`/`label` delegate to the selected agent's source by `Kind`.
 - **`checkout.rs`** git checkout of a cwd: the worktree root and its master checkout, read from `.git` (directory for the master, file for a linked worktree). Read-only.
-- **`model.rs`** `fold` turns live sessions into `Agent`s: keyed by session ID or `pid:<n>`, named by a short label from cwd (`assign_names`), with their checkout.
+- **`model.rs`** `fold` turns live sessions into `Agent`s: keyed `<kind>:<session id>` or `<kind>:pid:<n>`, named by a short label from cwd (`assign_names`), with their checkout.
 - **`status.rs`** classifies an agent's state (working / waiting / idle) from its newest transcript turn.
 - **`tui/mod.rs`** `App` state (including pane `Focus` and scroll offsets), key handling, 500 ms poll loop, `run`. One view only; Tab cycles pane focus.
 - **`tui/view.rs`** the board view: no top bar; the agents pane (40% of the width, cap 96) title row (`AGENTS [n]`, orange), selectable agent cards (selected card's title in green; state badge then short model after it; each agent's subagents as a subtree under its card, with the subagent's model after its name), one session pane above the chat: earlier-sessions selector and session details in its top band, the conversation below them, chat bubbles, and a bottom row holding the STATS pane (per-model usage shares) beside the borderless TIMELINE.
@@ -24,10 +24,15 @@ Avatars use the Kitty graphics protocol when the environment names kitty or Ghos
 ## Data flow
 
 ```
-/proc/<pid>/{cmdline,cwd} --► discover --► feed --► model::fold --► board --► tui
-transcript (terminal map, else --restore path) --► sessions --► feed
+/proc/<pid>/{cmdline,cwd} --► sources::omp::scan --► feed --► model::fold --► board --► tui
+transcript (terminal map, else --restore path) --► sources::omp parser --► feed
 last turn --► status::classify --► model::fold
 ```
+
+Adding an agent: a new `Source` impl under `src/sources/` (scan + parser +
+earlier/subagent locations), registered in `main::new_feed`. Model, status,
+feed walk and TUI are source-agnostic; file-tailing sources reuse
+`transcript::Reader` and the trait's `load`/`label` defaults.
 
 ## Archived Go implementation (`archive/go/`)
 

@@ -1,16 +1,16 @@
 # Data sources
 
 ## Live processes (current input)
-- `src/discover.rs` reads `/proc/<pid>/cmdline` and `/proc/<pid>/cwd`. A process is an omp session when the argv[0] base is `omp` and argv[1] does not start with `__omp_` (internal workers).
+- `src/sources/omp.rs` reads `/proc/<pid>/cmdline` and `/proc/<pid>/cwd`. A process is an omp session when the argv[0] base is `omp` and argv[1] does not start with `__omp_` (internal workers).
 - Transcript: the file in `~/.omp/agent/terminal-sessions/pts-<n>` line 2, where `<n>` is the process's pts from `/proc/<pid>/stat` tty_nr (major 136). omp rewrites that file when a session starts inside a running process, so it is the only source that follows a new session. A process with no pts, or no map entry, falls back to the path after `--restore` (or `--restore=<path>`). A bare `omp` with neither has no transcript; it is shown by PID and cwd only.
 - Why: an in-process new session (verified 2026-12-24) keeps the launch argv, so argv named a transcript last written hours earlier and the live agent showed idle. The map entry for pid 497341 was written at the switch (06:56:31) and matched the live file.
-- Readers are keyed by transcript path and rescanned each poll. A reused PID shows its current map entry or argv; there is no start-time check.
+- Readers are keyed by (kind, transcript path) and rescanned each poll. A reused PID shows its current map entry or argv; there is no start-time check.
 
 ## Transcripts (omp sessions)
-- Earlier sessions (conversation pane list): `sessions.rs` `earlier` reads file names only under the Layout slug below. Start time is parsed from the name; the ID is its first 8 chars. The session currently shown (`session.path`) is excluded. Newest first, selected agent's worktree only. Rows are labelled by `sessions::label` (title, else first user message), which reads that transcript once per path, only for visible rows. `{`/`}` select one; the chat then shows its transcript via `load`.
+- Earlier sessions (conversation pane list): the omp source's `earlier` (`src/sources/omp.rs`) reads file names only under the Layout slug below. Start time is parsed from the name; the ID is its first 8 chars. The session currently shown (`session.path`) is excluded. Newest first, selected agent's worktree only. Rows are labelled by the source's `label` (title, else first user message), which reads that transcript once per path, only for visible rows. `{`/`}` select one; the chat then shows its transcript via the source's `load`.
 - Layout: `~/.omp/agent/sessions/<cwd-slug>/<timestamp>_<sessionId>.jsonl`. Slug is the cwd with `/` replaced by `-`, e.g. `--app-ai-playground-david--`.
 - Only `message` and `custom_message` records are kept. Thinking parts are dropped. Content is a string or an array whose text parts are joined.
-- `sessions::Reader::read_new()` returns records appended since the last call. `restarted()` is true after truncation or replacement, and the reader starts over.
+- `transcript::Reader::read_new()` (line parsing by the source's `Parser`) returns records appended since the last call. `restarted()` is true after truncation or replacement, and the reader starts over.
 
 ## Peers registry (target input)
 `agent://peers?all&json` returns running omp sessions across folders. `agent://peers` without `all` covers the current folder only. It resolves only inside the omp runtime; no CLI exposes it in omp v19.8.12 (`omp peers` is read as a prompt message).
@@ -28,7 +28,7 @@ Process command lines look like `omp --restore <sessionFile>`. One `omp` process
 ## Subagent transcripts (live input, on disk)
 - A subagent runs inside its parent's process: no separate `/proc` entry and no `agents` entry. omp writes its transcript to `<parent-session-stem>/<Name>.jsonl` beside the parent's file (e.g. `.../<ts>_<id>/ProbeSubagentDisk.jsonl`), with `parentSession` set to the parent transcript path in the `session` header and `forkTrigger: "task"`. Nested subagents nest the same way.
 - A finished subagent's transcript ends on its final assistant message; a `session_exit` custom record appears only on dispose/abort, not on normal completion (verified 2026-12-26 with `TestSubagentSleep`/`PaneCheckSub`, which ended `waiting` until this was fixed). So `Done` = `session_exit` seen or newest turn is a finished assistant reply; a follow-up message appends a user record and wakes it. Anything else uses `status::classify`.
-- A sibling `changes.jsonl` (edit log, `type: "change"` records, agent `Main`) shares the directory but has no `parentSession` header; it is excluded by requiring the header (and by name in `src/subagents.rs`).
+- A sibling `changes.jsonl` (edit log, `type: "change"` records, agent `Main`) shares the directory but has no `parentSession` header; it is excluded by requiring the header (and by name in `src/sources/omp.rs`).
 - Peers-check 2026-12-26: this session's live `ProbeSubagentDisk` (spawned mid-task, model call failed) appeared on disk while running with no `session_exit`, and gained `session_exit` (reason `dispose`) only after the failure left it idle — abnormal ends get the marker, normal completions do not.
 
 ## Checked and ruled out as a registry

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::sessions::Turn;
+use crate::transcript::Turn;
 
 /// How long a transcript may go unwritten before its agent counts as idle,
 /// whatever its last message was.

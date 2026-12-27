@@ -1,4 +1,4 @@
-//! Shows the running omp sessions: a top bar, then three panes (the
+//! Shows the running agent sessions: a top bar, then three panes (the
 //! selectable agents list, each session a card (the selected one has a green
 //! title); the selected session's conversation as chat;
 //! and the selected session's details), with a full-width timeline of
@@ -15,7 +15,7 @@ mod view;
 
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -24,7 +24,7 @@ use ratatui::Frame;
 
 use crate::feed::Feed;
 use crate::model::{self, Agent};
-use crate::sessions::{self, Earlier, Record, Session};
+use crate::transcript::{Earlier, Record, Session};
 use avatar::{Avatar, Placement};
 
 /// Time between feed polls.
@@ -150,9 +150,9 @@ impl Styles {
 }
 
 /// Shows the feed until the user quits. The board is the starting view.
-pub fn run(feed: Feed, sessions_root: PathBuf) -> io::Result<()> {
+pub fn run(feed: Feed) -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
-    let mut app = App::new(feed, sessions_root);
+    let mut app = App::new(feed);
     if !app.kitty {
         // Raw mode is on, so the terminal's reply is neither echoed nor line
         // buffered. Without Kitty the pictures fall back to half blocks.
@@ -247,8 +247,6 @@ pub struct App {
     chat_back: usize,
     /// Session detail rows scrolled past the top.
     sess_back: usize,
-    /// Root of omp's transcripts, ~/.omp/agent/sessions.
-    sessions_root: PathBuf,
     /// Earlier transcripts of the selected agent's worktree, newest first.
     earlier: Vec<Earlier>,
     /// Index in `earlier` of the first row the history list shows.
@@ -274,10 +272,10 @@ pub struct App {
 }
 
 impl App {
-    /// A board view over `feed`, listing earlier sessions from
-    /// `sessions_root`. Pictures are generated on demand in
+    /// A board view over `feed`, listing earlier sessions through the
+    /// selected agent's source. Pictures are generated on demand in
     /// [`Self::draw`] and cached in `pics`.
-    pub fn new(feed: Feed, sessions_root: PathBuf) -> App {
+    pub fn new(feed: Feed) -> App {
         App {
             feed,
             agents: Vec::new(),
@@ -287,7 +285,6 @@ impl App {
             focus: Focus::Agents,
             chat_back: 0,
             sess_back: 0,
-            sessions_root,
             earlier: Vec::new(),
             hist_back: 0,
             hist_sel: None,
@@ -329,7 +326,7 @@ impl App {
             }
         }
         self.earlier = match self.agents.get(self.sel) {
-            Some(ag) => sessions::earlier(&self.sessions_root, &ag.cwd, &ag.session.path),
+            Some(ag) => self.feed.earlier(ag.kind, &ag.cwd, &ag.session.path),
             None => Vec::new(),
         };
         if self.sel_index().is_none() {
@@ -424,10 +421,14 @@ impl App {
 
     /// Reads the labels of the rows the history list shows, once per path.
     fn ensure_labels(&mut self) {
+        // Earlier entries belong to the selected agent's source.
+        let Some(kind) = self.agents.get(self.sel).map(|a| a.kind) else {
+            return;
+        };
         let end = (self.hist_back + HIST_VISIBLE).min(self.earlier.len());
         for e in &self.earlier[self.hist_back.min(end)..end] {
             if !self.labels.contains_key(&e.path) {
-                let label = sessions::label(Path::new(&e.path));
+                let label = self.feed.label(kind, Path::new(&e.path));
                 self.labels.insert(e.path.clone(), label);
             }
         }
@@ -522,15 +523,16 @@ impl App {
         if path == self.hist_sel {
             return;
         }
-        self.viewed = match &path {
-            Some(p) => match sessions::load(Path::new(p)) {
+        let kind = self.agents.get(self.sel).map(|a| a.kind);
+        self.viewed = match (&path, kind) {
+            (Some(p), Some(kind)) => match self.feed.load(kind, Path::new(p)) {
                 Ok(s) => Some(s),
                 Err(e) => {
                     self.err = Some(format!("{p}: {e}"));
                     None
                 }
             },
-            None => None,
+            _ => None,
         };
         self.hist_sel = path;
         self.chat_back = 0;
@@ -651,14 +653,20 @@ fn clamp(i: isize, n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::{Record, Session};
+    use crate::transcript::{Record, Session};
     use crate::status::State;
     use chrono::{TimeZone, Utc};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
+    /// A feed over an empty omp source: live scan finds nothing in tests.
+    fn test_feed() -> Feed {
+        Feed::new(vec![Box::new(crate::sources::Omp::new("/proc", "", ""))])
+    }
+
     fn agent(name: &str, key: &str, pid: u32, cwd: &str, state: State) -> Agent {
         Agent {
+            kind: crate::source::Kind::Omp,
             key: key.into(),
             pid,
             cwd: cwd.into(),
@@ -673,7 +681,7 @@ mod tests {
 
     /// A board of three sessions, one per worktree dir that has an avatar.
     fn board_app() -> App {
-        let mut app = App::new(Feed::new("/proc", ""), PathBuf::new());
+        let mut app = App::new(test_feed());
         app.agents = vec![
             agent("Review mveek", "s1", 1, "/app/x/mveek", State::Working),
             agent("Review jon", "s2", 2, "/app/x/jon", State::Waiting),
@@ -776,7 +784,7 @@ mod tests {
             });
             ag
         };
-        let mut app = App::new(Feed::new("/proc", ""), PathBuf::new());
+        let mut app = App::new(test_feed());
         app.agents = vec![
             in_checkout(
                 agent("Review jon", "s1", 1, "/app/w/ai/jon", State::Waiting),

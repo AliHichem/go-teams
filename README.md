@@ -103,20 +103,21 @@ All of this is read-only against both `/proc` and `~/.omp/agent/`.
 ## Development
 
 ```sh
-just check          # cargo test
+just test           # cargo test (unit + integration)
 just build          # cargo build --release
 just run -print     # snapshot without the TUI
 ```
 
-Tests live in `#[cfg(test)]` modules beside the code (`tail`, `status`, `discover`, `text`, `kitty`, `tui`). Design notes and conventions for contributors are under `.agent/` (`ARCHITECTURE.md`, `CONVENTIONS.md`, `ROUTING.md`, `context/`).
+Tests live in `#[cfg(test)]` modules beside the code (`tail`, `status`, `sources/omp`, `text`, `kitty`, `tui`). Design notes and conventions for contributors are under `.agent/` (`ARCHITECTURE.md`, `CONVENTIONS.md`, `ROUTING.md`, `context/`).
 
 Layout:
 
 ```
-src/main.rs        flags, -print snapshot, TUI entry
-src/discover.rs    /proc scan, terminal map, --restore fallback
-src/feed.rs        500 ms polling, transcript + subagent walks
-src/sessions.rs    transcript JSONL reader, earlier sessions
+src/main.rs        flags, -print snapshot, TUI entry, source registration
+src/source.rs      Kind + Source trait (scan, reader, earlier, subagents)
+src/sources/omp.rs omp: /proc scan, terminal map, JSONL parser, earlier sessions
+src/transcript.rs  normalized transcript types + tailing Reader
+src/feed.rs        500 ms polling over sources, transcript + subagent walks
 src/model.rs       fold sessions into agents/subagent trees
 src/status.rs      working / waiting / idle / done
 src/checkout.rs    git checkout of a cwd (read from .git)

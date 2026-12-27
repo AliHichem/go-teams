@@ -28,7 +28,7 @@ use super::{
     HIST_VISIBLE, SESSION_W, STACK_BELOW,
 };
 use crate::model::Agent;
-use crate::sessions::Record;
+use crate::transcript::Record;
 use crate::status::State;
 
 /// Colours a sender's name and bubble border take. A name keeps its colour

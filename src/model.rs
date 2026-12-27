@@ -1,17 +1,20 @@
-//! Folds the live omp processes into the agents the TUI shows.
+//! Folds the live sessions from every source into the agents the TUI shows.
 
 use std::path::Path;
 use std::time::SystemTime;
 
 use crate::checkout::{self, Checkout};
-use crate::feed::LiveSession;
-use crate::sessions::Session;
+use crate::source::{base, Kind, LiveSession};
 use crate::status::{self, State};
+use crate::transcript::Session;
 
-/// One running omp session.
+/// One running agent session.
 #[derive(Debug, Clone)]
 pub struct Agent {
-    /// The session ID, or "pid:<n>" when the process has no transcript.
+    /// Which agent vendor this session belongs to.
+    pub kind: Kind,
+    /// "<kind>:<session id>", or "<kind>:pid:<n>" when the source has no
+    /// transcript ID for the session. Unique across sources.
     pub key: String,
     pub pid: u32,
     /// Working directory of the process.
@@ -33,7 +36,7 @@ pub struct Agent {
 impl Agent {
     /// Base of the agent's working directory. Avatars are keyed by it.
     pub fn dir(&self) -> &str {
-        crate::discover::base(&self.cwd)
+        base(&self.cwd)
     }
 
     /// Whether the cwd is in the master checkout (not a linked worktree).
@@ -48,9 +51,9 @@ impl Agent {
     }
 }
 
-/// One subagent of an [`Agent`]: a child session omp ran inside the parent
-/// process. Its state is derived from its own transcript like an agent's,
-/// except an exited transcript is [`State::Done`].
+/// One subagent of an [`Agent`]: a child session the agent ran. Its state
+/// is derived from its own transcript like an agent's, except an exited
+/// transcript is [`State::Done`].
 #[derive(Debug, Clone)]
 pub struct Sub {
     /// Spawn name from the task (the transcript file's stem).
@@ -99,20 +102,21 @@ pub fn fold(live: &[LiveSession], now: SystemTime) -> Vec<Agent> {
         .map(|ls| {
             let s = &ls.session;
             let key = if s.id.is_empty() {
-                format!("pid:{}", ls.process.pid)
+                format!("{}:pid:{}", ls.kind.as_str(), ls.pid)
             } else {
-                s.id.clone()
+                format!("{}:{}", ls.kind.as_str(), s.id)
             };
             Agent {
+                kind: ls.kind,
                 key,
-                pid: ls.process.pid,
-                cwd: ls.process.cwd.clone(),
+                pid: ls.pid,
+                cwd: ls.cwd.clone(),
                 name: String::new(),
                 model: s.model.clone(),
                 state: status::classify(&s.last, s.modified, now),
                 session: s.clone(),
                 subs: Vec::new(),
-                checkout: checkout::of(Path::new(&ls.process.cwd)),
+                checkout: checkout::of(Path::new(&ls.cwd)),
             }
         })
         .collect();
@@ -201,6 +205,7 @@ mod tests {
 
     fn agent(key: &str, cwd: &str) -> Agent {
         Agent {
+            kind: Kind::Omp,
             key: key.into(),
             pid: 0,
             cwd: cwd.into(),
@@ -218,7 +223,7 @@ mod tests {
             path: path.into(),
             parent_session: parent.into(),
             exited,
-            last: crate::sessions::Turn {
+            last: crate::transcript::Turn {
                 role: "assistant".into(),
                 tool_calls: true,
             },
@@ -230,7 +235,7 @@ mod tests {
     #[test]
     fn finished_assistant_turn_is_done() {
         let mut s = session("/s/x.jsonl", "/s/p.jsonl", false);
-        s.last = crate::sessions::Turn {
+        s.last = crate::transcript::Turn {
             role: "assistant".into(),
             tool_calls: false,
         };

@@ -1,4 +1,4 @@
-//! Command go-teams shows the running omp sessions and their conversations.
+//! Command go-teams shows the running agent sessions and their conversations.
 //! Read-only: it reads the process table and the transcripts the sessions
 //! name; it never writes to either.
 
@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, FixedOffset};
 use go_teams::feed::Feed;
 use go_teams::model::{self, Agent};
+use go_teams::sources::Omp;
 
 const USAGE: &str = "usage: go-teams [-print] [-tail N]";
 
@@ -47,7 +48,7 @@ fn main() -> ExitCode {
         }
     };
     if !opts.print {
-        return match go_teams::tui::run(new_feed(), sessions_dir()) {
+        return match go_teams::tui::run(new_feed()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("go-teams: {e}");
@@ -70,15 +71,15 @@ fn omp_agent_dir() -> PathBuf {
     PathBuf::from(home).join(".omp/agent")
 }
 
-/// Follows the omp processes under /proc, with transcripts resolved through
-/// ~/.omp/agent/terminal-sessions.
+/// The feed over every supported source. omp: processes under /proc,
+/// transcripts resolved through ~/.omp/agent/terminal-sessions, kept
+/// under ~/.omp/agent/sessions.
 fn new_feed() -> Feed {
-    Feed::new("/proc", omp_agent_dir().join("terminal-sessions"))
-}
-
-/// Where omp keeps every session transcript, ~/.omp/agent/sessions.
-fn sessions_dir() -> PathBuf {
-    omp_agent_dir().join("sessions")
+    Feed::new(vec![Box::new(Omp::new(
+        "/proc",
+        omp_agent_dir().join("terminal-sessions"),
+        omp_agent_dir().join("sessions"),
+    ))])
 }
 
 fn run(w: &mut impl Write, tail: usize) -> io::Result<()> {
