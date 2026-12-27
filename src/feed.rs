@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use crate::discover::{self, Process};
 use crate::sessions::{Reader, Record, Session};
+use crate::subagents;
 
 /// Feed is not safe for concurrent use; poll from one thread at a time.
 pub struct Feed {
@@ -18,6 +19,8 @@ pub struct Feed {
     trs: HashMap<String, Transcript>,
     /// omp processes seen by the last poll, sorted by PID.
     live: Vec<LiveSession>,
+    /// Subagent transcripts seen by the last poll, by path.
+    subs: std::collections::HashMap<String, Session>,
 }
 
 struct Transcript {
@@ -43,12 +46,18 @@ impl Feed {
             term_dir: term_dir.into(),
             trs: HashMap::new(),
             live: Vec::new(),
+            subs: HashMap::new(),
         }
     }
 
     /// Live omp processes seen by the last poll, sorted by PID.
     pub fn live(&self) -> &[LiveSession] {
         &self.live
+    }
+
+    /// Subagent transcripts seen by the last poll, by path.
+    pub fn subs(&self) -> &std::collections::HashMap<String, Session> {
+        &self.subs
     }
 
     /// Scans the omp processes and reads what was appended to their transcripts
@@ -79,7 +88,69 @@ impl Feed {
             };
             live.push(LiveSession { process: p, session });
         }
-        self.trs.retain(|p, _| cur.contains_key(p));
+        // Subagents spawn inside their parent's process. Their transcripts
+        // sit beside the parent's, and a subagent's own subagents beside its.
+        // Walk the tree so every level is read; changed check compares
+        // mtimes rather than re-reading unchanged files.
+        let mut parents: Vec<String> = live.iter().map(|l| l.session.path.clone()).collect();
+        let mut subs: HashMap<String, Session> = HashMap::new();
+        let mut generation = 0;
+        loop {
+            generation += 1;
+            if generation > 8 || parents.iter().all(|p| p.is_empty()) {
+                break;
+            }
+            let candidates = subagents::by_parent(&parents);
+            if candidates.is_empty() {
+                break;
+            }
+            let mut next: Vec<String> = Vec::new();
+            let mut read_any = false;
+            for paths in candidates.values() {
+                for path in paths {
+                    next.push(path.clone());
+                    let stale = self
+                        .subs
+                        .get(path)
+                        .and_then(|s| s.modified)
+                        .map(|m| {
+                            std::fs::metadata(path)
+                                .and_then(|md| md.modified())
+                                .map(|now| now != m)
+                                .unwrap_or(true)
+                        })
+                        .unwrap_or(true);
+                    if stale {
+                        let (s, err) = self.read_transcript(path);
+                        if let Some(e) = err {
+                            first.get_or_insert(e);
+                        }
+                        subs.insert(path.clone(), s);
+                        read_any = true;
+                    } else if let Some(s) = self.subs.get(path) {
+                        subs.insert(path.clone(), s.clone());
+                    }
+                }
+            }
+            // Stop when nothing new was read and the frontier repeats.
+            if !read_any && next.iter().all(|p| subs.contains_key(p)) {
+                // Still walk one more level for grandchildren discovered
+                // this round; their parents are now in `next`.
+                parents = next;
+                if parents.iter().all(|p| {
+                    subagents::by_parent(std::slice::from_ref(p)).is_empty()
+                }) {
+                    break;
+                }
+                continue;
+            }
+            parents = next;
+        }
+        self.subs = subs;
+        self.trs.retain(|p, _| {
+            cur.contains_key(p)
+                || self.subs.contains_key(p)
+        });
         self.live = live;
         first.map_or(Ok(()), Err)
     }
@@ -106,6 +177,8 @@ impl Feed {
         let s = Session {
             path: path.to_string(),
             id: r.id.clone(),
+            parent_session: r.parent_session.clone(),
+            exited: r.exited,
             cwd: r.cwd.clone(),
             title: r.title.clone(),
             model: r.model.clone(),

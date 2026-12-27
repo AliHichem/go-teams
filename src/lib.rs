@@ -6,5 +6,6 @@ pub mod feed;
 pub mod model;
 pub mod sessions;
 pub mod status;
+pub mod subagents;
 pub mod tail;
 pub mod tui;

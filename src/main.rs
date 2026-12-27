@@ -84,7 +84,22 @@ fn sessions_dir() -> PathBuf {
 fn run(w: &mut impl Write, tail: usize) -> io::Result<()> {
     let mut f = new_feed();
     f.poll()?;
-    render(w, &model::fold(f.live(), SystemTime::now()), tail)
+    render(w, &model::fold_with(f.live(), f.subs(), SystemTime::now()), tail)
+}
+
+fn print_subs(w: &mut impl Write, subs: &[model::Sub], depth: usize) -> io::Result<()> {
+    for s in subs {
+        writeln!(
+            w,
+            "{}- {} {} {}",
+            "  ".repeat(depth + 1),
+            s.state.as_str(),
+            s.name,
+            s.model
+        )?;
+        print_subs(w, &s.subs, depth + 1)?;
+    }
+    Ok(())
 }
 
 fn render(w: &mut impl Write, agents: &[Agent], tail: usize) -> io::Result<()> {
@@ -102,6 +117,7 @@ fn render(w: &mut impl Write, agents: &[Agent], tail: usize) -> io::Result<()> {
         if !ag.session.path.is_empty() {
             writeln!(w, "  transcript {}", ag.session.path)?;
         }
+        print_subs(w, &ag.subs, 0)?;
         let recs = &ag.session.records;
         for r in &recs[recs.len().saturating_sub(tail)..] {
             writeln!(

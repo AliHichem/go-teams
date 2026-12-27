@@ -6,6 +6,24 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
+### Added
+
+- Subagents as a selectable subtree in the agents pane: each subagent
+  row carries its own state badge and model, can be focused to read its
+  conversation, and gains `done` detection from the transcript's
+  `session_exit` record. `a` toggles inactive subagents.
+- Model column in the agents pane (pane widened to 40%), with badge and
+  model columns aligned.
+- Unfocused panes dim `mveek`-style (DIM modifier, RGB-only fade);
+  `Tab` cycles the four sections only, `Shift-Tab` reverse-cycles.
+
+### Fixed
+
+- Subagent tree rendering: the rule runs through subagent rows, mini
+  avatars centre on the root avatar, subagent rows read blue.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

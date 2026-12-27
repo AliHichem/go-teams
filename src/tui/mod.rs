@@ -31,17 +31,18 @@ use avatar::{Avatar, Placement};
 pub const POLL_EVERY: Duration = Duration::from_millis(500);
 /// Board panes stack vertically narrower than this, columns.
 const STACK_BELOW: i32 = 100;
-/// Board agents pane width cap, columns. The pane takes at most half the width.
-const AGENTS_W: i32 = 72;
+/// Board agents pane width cap, columns. The pane takes 40% of the width,
+/// at most this many columns.
+const AGENTS_W: i32 = 96;
 /// Board session details pane width cap, columns; also the earlier-sessions selector's.
 const SESSION_W: i32 = 36;
 /// Earlier sessions shown in the selector; the rest scroll.
 const HIST_VISIBLE: usize = 5;
-const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [t] Tools  [q] Quit";
-const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Pane  [c/esc] Agents  [t] Tools  [q] Quit";
-const HINTS_HISTORY: &str = "[^/v] Scroll list  [{ }] Select  [Tab] Switch Pane  [esc] Agents  [q] Quit";
-const HINTS_SESSION: &str = "[^/v] Scroll  [Tab] Switch Pane  [esc] Agents  [q] Quit";
-const HINTS_TIMELINE: &str = "[^/v] Navigate  [Tab] Switch Pane  [q] Quit";
+const HINTS_BOARD: &str = "[Tab] Switch Pane  [^/v] Navigate  [c] Chat  [t] Tools  [a] Inactive subs  [q] Quit";
+const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Pane  [c/esc] Agents  [t] Tools  [a] Inactive subs  [q] Quit";
+const HINTS_HISTORY: &str = "[^/v] Scroll list  [{ }] Select  [Tab] Switch Pane  [esc] Agents  [a] Inactive subs  [q] Quit";
+const HINTS_SESSION: &str = "[^/v] Scroll  [Tab] Switch Pane  [esc] Agents  [a] Inactive subs  [q] Quit";
+const HINTS_TIMELINE: &str = "[^/v] Navigate  [Tab] Switch Pane  [a] Inactive subs  [q] Quit";
 
 /// Whether styled output (colour, bold, reverse) is emitted, given NO_COLOR
 /// and TERM. The Go tool overrides termenv's CI-forced Ascii profile; ratatui
@@ -229,6 +230,9 @@ pub struct App {
     feed: Feed,
     agents: Vec<Agent>,
     sel: usize,
+    /// Transcript path of the selected subagent row; None selects the
+    /// agent's own card. The agent index is `sel` either way.
+    sub_sel: Option<String>,
     err: Option<String>,
     focus: Focus,
     /// Messages scrolled back from the newest.
@@ -250,6 +254,9 @@ pub struct App {
     labels: HashMap<String, String>,
     /// Whether the chat shows tool results (toggled by `t`).
     show_tools: bool,
+    /// Whether inactive (done/idle) subagents show in the agents pane
+    /// (toggled by `a`); off by default so a busy session stays readable.
+    show_inactive: bool,
     /// Generated pictures, cached by dir name; grows as new agents appear.
     pics: Vec<Avatar>,
     id_base: u32,
@@ -267,6 +274,7 @@ impl App {
             feed,
             agents: Vec::new(),
             sel: 0,
+            sub_sel: None,
             err: None,
             focus: Focus::Agents,
             chat_back: 0,
@@ -278,6 +286,7 @@ impl App {
             viewed: None,
             labels: HashMap::new(),
             show_tools: false,
+            show_inactive: false,
             pics: Vec::new(),
             id_base: avatar::id_base(),
             kitty: kitty::use_kitty(),
@@ -297,8 +306,20 @@ impl App {
             Ok(()) => self.err = None,
             Err(e) => self.err = Some(e.to_string()),
         }
-        self.agents = model::fold(self.feed.live(), SystemTime::now());
+        let now = SystemTime::now();
+        let mut agents = model::fold(self.feed.live(), now);
+        let subs = self.feed.subs().clone();
+        for ag in &mut agents {
+            ag.subs = model::tree(&ag.session, &subs, now);
+        }
+        self.agents = agents;
         self.sel = clamp(self.sel as isize, self.agents.len());
+        // A selected subagent may have exited the feed since the last poll.
+        if let Some(p) = &self.sub_sel {
+            if Self::find_sub(&self.agents[self.sel].subs, p).is_none() {
+                self.sub_sel = None;
+            }
+        }
         self.earlier = match self.agents.get(self.sel) {
             Some(ag) => sessions::earlier(&self.sessions_root, &ag.cwd, &ag.session.path),
             None => Vec::new(),
@@ -312,13 +333,79 @@ impl App {
         self.ensure_labels();
     }
 
-    /// The transcript the chat pane shows: the selected earlier session, else
-    /// the selected agent's own. Needs at least one agent.
-    fn conversation(&self) -> &Session {
-        match &self.viewed {
-            Some(s) => s,
-            None => &self.agents[self.sel].session,
+    /// `find_sub` for the view layer.
+    pub(super) fn find_sub_pub<'a>(
+        subs: &'a [crate::model::Sub],
+        path: &str,
+    ) -> Option<&'a crate::model::Sub> {
+        Self::find_sub(subs, path)
+    }
+
+    /// The agent's subagent with transcript `path`, searching the whole
+    /// subtree. None when no subagent has that path.
+    fn find_sub<'a>(subs: &'a [crate::model::Sub], path: &str) -> Option<&'a crate::model::Sub> {
+        for s in subs {
+            if s.session.path == path {
+                return Some(s);
+            }
+            if let Some(f) = Self::find_sub(&s.subs, path) {
+                return Some(f);
+            }
         }
+        None
+    }
+
+    /// Flat visible rows for navigation: one `(agent, sub_path)` per card
+    /// and per visible subagent row, in pane order. Sub rows follow the same
+    /// visibility rule as the view (`show_inactive` hides done/idle).
+    pub(super) fn flat_rows(&self) -> Vec<(usize, Option<String>)> {
+        fn push(
+            out: &mut Vec<(usize, Option<String>)>,
+            agent: usize,
+            subs: &[crate::model::Sub],
+            show: bool,
+        ) {
+            for s in subs {
+                if show || matches!(s.state, crate::status::State::Working | crate::status::State::Waiting) {
+                    out.push((agent, Some(s.session.path.clone())));
+                }
+                push(out, agent, &s.subs, show);
+            }
+        }
+        let mut rows = Vec::new();
+        for (i, ag) in self.agents.iter().enumerate() {
+            rows.push((i, None));
+            push(&mut rows, i, &ag.subs, self.show_inactive);
+        }
+        rows
+    }
+
+    /// Index in `flat_rows` of the current selection; falls back to the
+    /// agent's card row.
+    fn sel_row(&self) -> usize {
+        let rows = self.flat_rows();
+        rows.iter()
+            .position(|(a, p)| *a == self.sel && p == &self.sub_sel)
+            .unwrap_or_else(|| {
+                rows.iter()
+                    .position(|(a, p)| *a == self.sel && p.is_none())
+                    .unwrap_or(0)
+            })
+    }
+
+    /// The transcript the chat pane shows: the selected earlier session,
+    /// else the selected subagent's, else the selected agent's own. Needs
+    /// at least one agent.
+    fn conversation(&self) -> &Session {
+        if let Some(s) = &self.viewed {
+            return s;
+        }
+        if let Some(p) = &self.sub_sel {
+            if let Some(sub) = Self::find_sub(&self.agents[self.sel].subs, p) {
+                return &sub.session;
+            }
+        }
+        &self.agents[self.sel].session
     }
 
     /// Index in `earlier` of the selected earlier session.
@@ -362,6 +449,7 @@ impl App {
             }
             KeyCode::Esc if plain => self.focus = Focus::Agents,
             KeyCode::Char('t') if plain => self.show_tools = !self.show_tools,
+            KeyCode::Char('a') if plain => self.show_inactive = !self.show_inactive,
             KeyCode::Up if plain => self.up_or_scroll(),
             KeyCode::Char('k') if plain => self.up_or_scroll(),
             KeyCode::Down if plain => self.down_or_scroll(),
@@ -459,9 +547,20 @@ impl App {
         }
     }
 
-    /// Generates (once) the picture of every current agent's worktree dir.
+    /// Generates (once) the picture of every current agent's worktree dir
+    /// and subagent name (mini avatars under the cards are keyed by spawn
+    /// name).
     fn ensure_pics(&mut self) {
-        let dirs: Vec<String> = self.agents.iter().map(|a| a.dir().to_string()).collect();
+        fn sub_names(subs: &[crate::model::Sub], out: &mut Vec<String>) {
+            for s in subs {
+                out.push(s.name.clone());
+                sub_names(&s.subs, out);
+            }
+        }
+        let mut dirs: Vec<String> = self.agents.iter().map(|a| a.dir().to_string()).collect();
+        for ag in &self.agents {
+            sub_names(&ag.subs, &mut dirs);
+        }
         for dir in dirs {
             if !self.pics.iter().any(|p| p.name == dir) {
                 let id = (self.id_base << 24) | (self.pics.len() as u32 + 1);
@@ -499,7 +598,7 @@ impl App {
         if self.agents.is_empty() {
             return;
         }
-        let recs = &self.agents[self.sel].session.records;
+        let recs = &self.conversation().records;
         let last = recs.len() as isize - 1;
         // chat_back k makes recs[last - k] the newest message in view.
         let mut back = self.chat_back as isize + dir;
@@ -509,23 +608,30 @@ impl App {
         self.chat_back = clamp(back, recs.len());
     }
 
-    /// Shifts the selection by one agent (vertical keys, or horizontal keys
-    /// when the view has no columns). A new selection shows the newest messages
-    /// again.
+    /// Shifts the selection by one visible row (vertical keys, or horizontal
+    /// keys when the view has no columns): cards and their subagent rows in
+    /// pane order. A new selection shows the newest messages again and
+    /// drops any earlier-session view.
     fn move_sel(&mut self, dc: isize, dr: isize) {
         let delta = if dr != 0 { dr } else { dc };
-        if delta == 0 {
+        if delta == 0 || self.agents.is_empty() {
             return;
         }
-        let next = clamp(self.sel as isize + delta, self.agents.len());
-        if next != self.sel {
+        let rows = self.flat_rows();
+        if rows.is_empty() {
+            return;
+        }
+        let cur = self.sel_row();
+        let next = clamp(cur as isize + delta, rows.len());
+        if next != cur {
             self.chat_back = 0;
             self.sess_back = 0;
             self.hist_back = 0;
             self.hist_sel = None;
             self.viewed = None;
+            self.sel = rows[next].0;
+            self.sub_sel = rows[next].1.clone();
         }
-        self.sel = next;
     }
 }
 
@@ -558,6 +664,7 @@ mod tests {
             model: String::new(),
             state,
             session: Session::default(),
+            subs: Vec::new(),
             checkout: None,
         }
     }
@@ -604,10 +711,13 @@ mod tests {
     /// only at the agents-pane segment, not the chat/session text on the row.
     fn card_line_of(lines: &[String], sub: &str) -> Option<usize> {
         // Only the agents-pane segment of the line (the first 60 cells at the
-        // 120-wide test size), not the chat/session text sharing the row.
+        // 120-wide test size; 80 at 200), not the chat/session text sharing
+        // the row.
+        let w = lines.first().map(|l| l.chars().count()).unwrap_or(60);
+        let seg = if w >= 200 { 84 } else { 60 };
         lines
             .iter()
-            .position(|l| l.chars().take(60).collect::<String>().contains(sub))
+            .position(|l| l.chars().take(seg).collect::<String>().contains(sub))
     }
 
     /// Whether `placements` has `name`'s picture at (col, row) in a cols x rows block.
@@ -627,7 +737,7 @@ mod tests {
     #[test]
     fn agent_avatars_sit_on_their_cards() {
         let mut app = board_app();
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         for (dir, name) in [
             ("mveek", "Review mveek"),
             ("jon", "Review jon"),
@@ -681,7 +791,7 @@ mod tests {
         ];
         app.styles = Styles::new(true);
         app.kitty = false;
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         assert!(
             !lines.iter().any(|l| l.contains("/app/w/ai (")),
             "worktrees under a running master keep a parent header"
@@ -712,7 +822,7 @@ mod tests {
         // A fourth agent in a shallow parent stays ungrouped.
         app.agents
             .push(agent("Solo", "solo1", 99, "/app/go-teams", State::Idle));
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         // Header for the shared /app/x parent (3 members).
         assert!(
             lines
@@ -742,7 +852,7 @@ mod tests {
     #[test]
     fn agent_cards_show_dir_under_the_name() {
         let mut app = board_app();
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         // Titled session: the full cwd sits on the line under the title,
         // and the status badge rides on the title line itself.
         let row = card_line_of(&lines, "Review jon").unwrap();
@@ -758,7 +868,7 @@ mod tests {
         );
         // Untitled session (name == dir): same full cwd under the dir name.
         app.agents[0].name = "mveek".into();
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         let row = card_line_of(&lines, "mveek").unwrap();
         assert!(
             lines[row + 1].contains("/app/x/mveek"),
@@ -861,8 +971,8 @@ mod tests {
 
     #[test]
     fn agents_pane_is_wider() {
-        // Half the width, capped at AGENTS_W (72).
-        for (w, want) in [(120u16, 60usize), (145u16, 72), (100u16, 50)] {
+        // 40% of the width, capped at AGENTS_W (96).
+        for (w, want) in [(120u16, 48usize), (240u16, 96), (100u16, 40)] {
             let mut app = board_app();
             let lines = render(&mut app, w, 40);
             // The session pane's top-left corner sits right after the agents pane.
@@ -989,6 +1099,9 @@ mod tests {
         app.agents[1].session.started = Some(dt(now - Duration::from_secs(500)));
         app.agents[1].session.modified = Some(now - Duration::from_secs(400));
         app.agents[1].session.records = std::rc::Rc::new(vec![rec(450, "user")]);
+        // Focus the timeline so it is not dimmed to 25% by the unfocused
+        // section post-pass.
+        app.focus = Focus::Timeline;
         let lines = render(&mut app, 120, 40);
         assert!(
             lines.iter().any(|l| l.contains("TIMELINE")),
@@ -1026,16 +1139,16 @@ mod tests {
             .iter()
             .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        // The timeline sits right of the 60-column STATS pane, inside its
-        // 4-column padding: the plot is 120 - 60 - 8 (padding) - 14 (gutter)
-        // = 38 cells wide.
+        // The timeline sits right of the 48-column STATS pane, inside its
+        // 4-column padding: the plot is 120 - 48 - 8 (padding) - 14 (gutter)
+        // = 50 cells wide.
         let xb = view::tl_pos(
             now - Duration::from_secs(60),
             now - Duration::from_secs(600),
             now,
-            38,
+            50,
         );
-        let cap_x = 60u16 + 4 + 14 + xb as u16; // stats pane + padding + gutter + plot
+        let cap_x = 48u16 + 4 + 14 + xb as u16; // stats pane + padding + gutter + plot
         assert_eq!(buf.cell((cap_x, lane_row)).unwrap().symbol(), "◗");
         assert!(
             (cap_x + 1..119u16).all(
@@ -1061,10 +1174,10 @@ mod tests {
             (y0..=y1).any(|y| buf.cell((x, y)).map(|c| c.symbol()) == Some("█"))
         }
         // Nothing overflows with three quiet agents at 120x40: no thumbs on
-        // the agents pane's right border (col 59) or the timeline's (col 119).
+        // the agents pane's right border (col 47) or the timeline's (col 119).
         let mut app = board_app();
         let buf = render_buffer(&mut app, 120, 40);
-        assert!(!thumb_on(&buf, 59, 1, 38), "agents thumb without overflow");
+        assert!(!thumb_on(&buf, 47, 1, 38), "agents thumb without overflow");
         assert!(
             !thumb_on(&buf, 119, 28, 38),
             "timeline thumb without overflow"
@@ -1088,7 +1201,7 @@ mod tests {
             app.agents.push(ag);
         }
         let buf = render_buffer(&mut app, 120, 40);
-        assert!(thumb_on(&buf, 59, 1, 30), "no agents thumb on overflow");
+        assert!(thumb_on(&buf, 47, 1, 30), "no agents thumb on overflow");
         assert!(thumb_on(&buf, 119, 15, 30), "no timeline thumb on overflow");
 
         // A long conversation overflows the chat pane (right border col 119).
@@ -1151,13 +1264,13 @@ mod tests {
             "no 25% qwen row"
         );
         // The timeline next to it is borderless: its lane row does not start
-        // with a border glyph at the pane's left edge (col 60).
+        // with a border glyph at the pane's left edge (col 48).
         let buf = render_buffer(&mut app, 120, 40);
         let lane_row = lines
             .iter()
             .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        assert_ne!(buf.cell((60, lane_row)).unwrap().symbol(), "│");
+        assert_ne!(buf.cell((48, lane_row)).unwrap().symbol(), "│");
     }
 
     #[test]
@@ -1201,6 +1314,149 @@ mod tests {
         // …and q and ctrl+c quit.
         assert!(press(&mut app, KeyCode::Char('q')));
         assert!(app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+    }
+
+    #[test]
+    fn badges_and_models_align_in_fixed_columns() {
+        let mut app = board_app();
+        app.agents[0].model = "opencode-go/muse-ember-1.1".into();
+        app.agents[1].model = "claude-haiku-5-5".into();
+        let lines = render(&mut app, 200, 40);
+        let col_of = |sub: &str| -> Option<usize> {
+            lines.iter().find_map(|l| {
+                let s = l.chars().take(90).collect::<String>();
+                s.find(sub).map(|b| s[..b].chars().count())
+            })
+        };
+        // Badges end at the same column on every card; models start together.
+        // (Different badge widths shift the `[` itself; the model column is
+        // what must line up exactly.)
+        assert!(col_of("[●").is_some());
+        assert!(col_of("[◆").is_some());
+        let m0 = col_of("muse-ember").expect("muse model missing");
+        let m1 = col_of("claude-haiku").expect("claude model missing");
+        assert_eq!(m0, m1, "model starts differ: {m0} vs {m1}");
+    }
+
+    #[test]
+    fn unfocused_sections_dim_to_quarter_brightness() {
+        use ratatui::style::Color::*;
+        use std::time::{Duration, SystemTime};
+        let mut app = board_app();
+        let now = SystemTime::now();
+        let fixed = chrono::FixedOffset::east_opt(0).unwrap();
+        let dt = |t: SystemTime| chrono::DateTime::<chrono::Utc>::from(t).with_timezone(&fixed);
+        app.agents[0].session.started = Some(dt(now - Duration::from_secs(600)));
+        app.agents[0].session.modified = Some(now - Duration::from_secs(60));
+        app.agents[0].session.records = std::rc::Rc::new(vec![Record {
+            time: Some(dt(now - Duration::from_secs(120))),
+            role: "user".into(),
+            text: "x".into(),
+        }]);
+        // Agents focused (default): the conversation section's selected
+        // title keeps its colour, the agents' title does too; check the
+        // stats/timeline dim instead via a focused cell colour: the
+        // timeline lane fill (indexed sender colour) must darken while
+        // Agents is focused and stay put when Timeline is focused.
+        // Dimmed: the fill is the sender colour scaled to 25% in RGB, hue
+        // preserved (red channel still dominant for an orange sender).
+        let want = crate::tui::view::sender_colour("mveek");
+        let is_dimmed_fill = |app: &mut App| -> bool {
+            use ratatui::style::Modifier;
+            let buf = render_buffer(app, 120, 40);
+            // mveek model: indexed hues are kept, the cell gains DIM.
+            // Dimmed = a timeline fill cell carries DIM; undimmed = a fill
+            // cell of the sender colour without DIM.
+            let dimmed = (0..40u16).flat_map(|y| (0..120u16).map(move |x| (x, y))).any(|(x, y)| {
+                buf.cell((x, y))
+                    .is_some_and(|c| c.modifier.contains(Modifier::DIM) && matches!(c.style().bg, Some(Indexed(i)) if i == want))
+            });
+            dimmed
+        };
+        assert!(is_dimmed_fill(&mut app), "timeline fill not dimmed (hue lost?) while Agents focused");
+        app.focus = Focus::Timeline;
+        assert!(!is_dimmed_fill(&mut app), "timeline fill dimmed while Timeline focused");
+    }
+
+    #[test]
+    fn down_enters_sub_rows_and_shows_their_chat() {
+        use crate::model::Sub;
+        use std::rc::Rc;
+        let rec = |text: &str| Record {
+            time: None,
+            role: "assistant".into(),
+            text: text.into(),
+        };
+        let mut app = board_app();
+        let mut sub = Sub {
+            name: "Helper".into(),
+            state: State::Working,
+            model: "muse-ember-1.1".into(),
+            subs: Vec::new(),
+            session: Session::default(),
+        };
+        sub.session.path = "/t/Helper.jsonl".into();
+        sub.session.records = Rc::new(vec![rec("sub says hi")]);
+        app.agents[0].subs = vec![sub];
+        // Down from the first card selects its subagent; chat follows.
+        app.move_sel(0, 1);
+        assert_eq!(app.sel, 0);
+        assert_eq!(app.sub_sel.as_deref(), Some("/t/Helper.jsonl"));
+        assert_eq!(app.conversation().records[0].text, "sub says hi");
+        // Down again moves to the next agent's card.
+        app.move_sel(0, 1);
+        assert_eq!(app.sel, 1);
+        assert!(app.sub_sel.is_none());
+        // Up returns to the subagent row.
+        app.move_sel(0, -1);
+        assert_eq!(app.sel, 0);
+        assert_eq!(app.sub_sel.as_deref(), Some("/t/Helper.jsonl"));
+        // Up again returns to the parent card.
+        app.move_sel(0, -1);
+        assert!(app.sub_sel.is_none());
+        // The sub row renders with its model and name.
+        app.move_sel(0, 1);
+        let lines = render(&mut app, 200, 40);
+        assert!(
+            card_line_of(&lines, "Helper").is_some(),
+            "sub row not drawn: {:?}",
+            lines.iter().take(12).collect::<Vec<_>>()
+        );
+        assert!(
+            card_line_of(&lines, "muse-ember-1.1").is_some(),
+            "sub model not drawn on its row"
+        );
+    }
+
+    #[test]
+    fn a_toggles_inactive_subagents() {
+        use crate::model::Sub;
+        let mut app = board_app();
+        let sub = |name: &str, state: State| Sub {
+            name: name.into(),
+            state,
+            model: String::new(),
+            subs: Vec::new(),
+            session: Session::default(),
+        };
+        app.agents[0].subs = vec![
+            sub("LiveSub", State::Working),
+            sub("DoneSub", State::Done),
+            sub("IdleSub", State::Idle),
+        ];
+        // Off by default: only the working subagent shows.
+        let lines = render(&mut app, 120, 40);
+        assert!(card_line_of(&lines, "LiveSub").is_some());
+        assert!(card_line_of(&lines, "DoneSub").is_none());
+        assert!(card_line_of(&lines, "IdleSub").is_none());
+        // `a` shows the inactive ones, pressing again hides them.
+        assert!(!app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)));
+        let lines = render(&mut app, 120, 40);
+        assert!(card_line_of(&lines, "DoneSub").is_some());
+        assert!(card_line_of(&lines, "IdleSub").is_some());
+        assert!(!app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)));
+        let lines = render(&mut app, 120, 40);
+        assert!(card_line_of(&lines, "DoneSub").is_none());
     }
 
     #[test]
@@ -1350,7 +1606,7 @@ mod tests {
     fn any_worktree_dir_gets_an_avatar() {
         let mut app = board_app();
         app.agents[0].cwd = "/app/brand-new-dir".into();
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
             has_avatar(app.placements(), "brand-new-dir", 3, row as u16, 4, 2),
@@ -1365,7 +1621,7 @@ mod tests {
         // base; with generated pictures every dir name gets one.
         let mut app = board_app();
         app.agents[0].cwd = "/app/go-teams".into();
-        let lines = render(&mut app, 120, 40);
+        let lines = render(&mut app, 200, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
             has_avatar(app.placements(), "go-teams", 3, row as u16, 4, 2),

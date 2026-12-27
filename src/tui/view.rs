@@ -1,5 +1,6 @@
 //! Rendering. The board view: a top bar, the agents pane (each agent a
-//! selectable card, the selected one's title in green), one bordered
+//! selectable card, the selected one's title in green, with each agent's
+//! subagents as a subtree under its card), one bordered
 //! session pane (the worktree's earlier sessions on the left and the session's
 //! details on the right of a rule in its top band, the conversation below the
 //! rule), plus a full-width TIMELINE pane underneath with one lane per agent
@@ -53,11 +54,118 @@ const PANE_CHROME_H: i32 = 2 + 2 * PANE_PAD_Y as i32;
 const PANE_CHROME_W: i32 = 2 + 2 * PANE_PAD_X as i32;
 /// Detail rows the session details list (see `session_rows`).
 const SESSION_ROWS: i32 = 9;
-
+/// Width of the badge column on agent cards (widest badge `[● WORKING]`).
+const BADGE_COL_W: i32 = 11;
+/// Width of the model column on agent cards and sub rows.
+const MODEL_COL_W: i32 = 18;
 /// Renders the app's current view into `frame` and returns the avatar
 /// placements of the frame.
 pub(super) fn render(app: &App, frame: &mut Frame) -> Vec<Placement> {
-    board_view(app, frame)
+    let imgs = board_view(app, frame);
+    dim_unfocused(app, frame);
+    imgs
+}
+
+/// The four big sections and which focus belongs to each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Agents,
+    Conversation,
+    Stats,
+    Timeline,
+}
+
+impl Section {
+    fn of(focus: Focus) -> Section {
+        match focus {
+            Focus::Agents => Section::Agents,
+            Focus::Chat | Focus::History | Focus::Session => Section::Conversation,
+            Focus::Timeline => Section::Timeline,
+        }
+    }
+}
+
+/// How much of a section's colour the unfocused dim keeps (25%).
+const DIM_KEEP: u8 = 64;
+
+/// Fades a colour toward black by scaling to `DIM_KEEP`%, following
+/// mveek's `fade_color`: RGB foregrounds are scaled; named, indexed and
+/// `Reset` colours are returned unchanged — the terminal maps them through
+/// its own palette, so remapping them to fixed values would shift hues.
+/// Unfocused cells also get `Modifier::DIM` (SGR-2), which the terminal
+/// applies itself. Backgrounds fade the same way when they are RGB.
+fn dim_color(c: ratatui::style::Color) -> ratatui::style::Color {
+    use ratatui::style::Color::*;
+    match c {
+        Rgb(r, g, b) => {
+            let s = |v: u8| ((v as u16 * DIM_KEEP as u16) / 255) as u8;
+            Rgb(s(r), s(g), s(b))
+        }
+        other => other,
+    }
+}
+
+/// Dims every cell of `area`: RGB colours scale toward black, and every
+/// cell gets `Modifier::DIM` so the terminal faints indexed/named colours
+/// itself without hue shifts.
+fn dim_rect(frame: &mut Frame, area: Rect) {
+    let buf = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_fg(dim_color(cell.fg));
+            cell.set_bg(dim_color(cell.bg));
+                cell.modifier.insert(ratatui::style::Modifier::DIM);
+            }
+        }
+    }
+}
+
+/// Dims the three unfocused sections (RGB scaled, `DIM` modifier), leaving
+/// the focused section (and the hints/error lines) untouched. Stats has
+/// no focus of its own, so it dims whenever any other section is focused.
+fn dim_unfocused(app: &App, frame: &mut Frame) {
+    let area = frame.area();
+    let width = area.width as i32;
+    let height = area.height as i32;
+    if width == 0 || height == 0 {
+        return;
+    }
+    let err_h = if app.err.is_some() { 1 } else { 0 };
+    let tl_h = timeline_height(app, height);
+    let body_h = (height - 1 - err_h - tl_h).max(6);
+    let (agent_w, agents_h) = agents_pane(app, width, body_h);
+    let stats_w = if width >= STACK_BELOW {
+        agent_w
+    } else if width >= 64 {
+        (width / 4).clamp(24, 36)
+    } else {
+        0
+    };
+    let focused = Section::of(app.focus);
+    let stacked = width < STACK_BELOW;
+    let agents_rect = if stacked {
+        rect(0, 0, width, agents_h)
+    } else {
+        rect(0, 0, agent_w, body_h)
+    };
+    let conv_rect = if stacked {
+        rect(0, agents_h, width, body_h - agents_h)
+    } else {
+        rect(agent_w, 0, width - agent_w, body_h)
+    };
+    let stats_rect = rect(0, body_h, stats_w, tl_h);
+    let tl_rect = rect(stats_w, body_h, width - stats_w, tl_h);
+    for (sec, r) in [
+        (Section::Agents, agents_rect),
+        (Section::Conversation, conv_rect),
+        (Section::Stats, stats_rect),
+        (Section::Timeline, tl_rect),
+    ] {
+        if sec != focused && r.width > 0 && r.height > 0 {
+            dim_rect(frame, r);
+        }
+    }
 }
 
 /// The border style for a pane: highlighted while it has keyboard focus.
@@ -284,17 +392,34 @@ fn session_pane(
 }
 
 /// The width and height of the agents pane in a board body h lines tall.
-/// Wide terminals cap it at half the width and AGENTS_W columns; stacked,
+/// Wide terminals cap it at 40% of the width and AGENTS_W columns; stacked,
 /// it takes its cards' rows, the vertical padding, and at most half of the
 /// body.
 fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
     // Box insets top and bottom, plus the title row.
     const CHROME_H: i32 = 2 * BOX_PAD_Y as i32 + 1;
     if width < STACK_BELOW {
-        let cards_h = CARD_H * app.agents.len() as i32 + CHROME_H;
+        fn sub_count(subs: &[crate::model::Sub], show: bool) -> i32 {
+            subs.iter()
+                .map(|s| {
+                    let here = if show || matches!(s.state, State::Working | State::Waiting) {
+                        1
+                    } else {
+                        0
+                    };
+                    here + sub_count(&s.subs, show)
+                })
+                .sum()
+        }
+        let extra: i32 = app
+            .agents
+            .iter()
+            .map(|a| sub_count(&a.subs, app.show_inactive))
+            .sum();
+        let cards_h = CARD_H * app.agents.len() as i32 + extra + CHROME_H;
         return (width, cards_h.min(h / 2).max(CHROME_H + 1));
     }
-    (AGENTS_W.min(width / 2), h)
+    (AGENTS_W.min(width * 2 / 5), h)
 }
 
 /// Draws the agents pane at (x, y), w x h: the `AGENTS [n]` title on its first
@@ -383,13 +508,43 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
             last_in_group: bool,
             tree_root: bool,
         },
+        /// One subagent row under its agent's card; `depth` indents it.
+        Sub {
+            agent: usize,
+            name: String,
+            state: State,
+            model: String,
+            depth: usize,
+        },
     }
     impl Item {
         fn height(&self) -> i32 {
             match self {
-                Item::Header { .. } => 1,
+                Item::Header { .. } | Item::Sub { .. } => 1,
                 Item::Card { .. } => CARD_H,
             }
+        }
+    }
+    /// Appends an agent's subagents (flattened) after its card, so windowed
+    /// whole items below keep them under their card.
+    fn push_subs(
+        seq: &mut Vec<Item>,
+        agent: usize,
+        subs: &[crate::model::Sub],
+        depth: usize,
+        show_inactive: bool,
+    ) {
+        for s in subs {
+            if visible_sub(s, show_inactive) {
+            seq.push(Item::Sub {
+                agent,
+                name: s.name.clone(),
+                state: s.state,
+                model: s.model.clone(),
+                depth,
+            });
+            }
+            push_subs(seq, agent, &s.subs, depth + 1, show_inactive);
         }
     }
     // Group by parent directory when at least two agents share a parent at
@@ -454,6 +609,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: false,
                     tree_root: true,
                 });
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
                 for (k, &kid) in kids.iter().enumerate() {
                     seq.push(Item::Card {
                         idx: kid,
@@ -461,6 +617,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                         last_in_group: k + 1 == kids.len(),
                         tree_root: false,
                     });
+                    push_subs(&mut seq, kid, &app.agents[kid].subs, 0, app.show_inactive);
                 }
                 continue;
             }
@@ -479,23 +636,41 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: last_of[&p] == idx,
                     tree_root: false,
                 });
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
             }
-            None => seq.push(Item::Card {
-                idx,
-                grouped: false,
-                last_in_group: false,
-                tree_root: false,
-            }),
+            None => {
+                seq.push(Item::Card {
+                    idx,
+                    grouped: false,
+                    last_in_group: false,
+                    tree_root: false,
+                });
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
+            }
         }
     }
     let sel_item = seq
         .iter()
-        .position(|it| matches!(it, Item::Card { idx, .. } if *idx == app.sel))
-        .unwrap_or(0);
+        .position(|it| match it {
+            Item::Card { idx, .. } => *idx == app.sel && app.sub_sel.is_none(),
+            Item::Sub { agent, name, .. } => {
+                *agent == app.sel
+                    && app
+                        .sub_sel
+                        .as_deref()
+                        .is_some_and(|p| p.ends_with(&format!("/{}.jsonl", name)))
+            }
+            Item::Header { .. } => false,
+        })
+        .unwrap_or_else(|| {
+            seq.iter()
+                .position(|it| matches!(it, Item::Card { idx, .. } if *idx == app.sel))
+                .unwrap_or(0)
+        });
     // Window whole items upward from the selection so it stays visible.
     let view_h = area.height as i32;
     let mut start_idx = sel_item;
-    let mut fit_h = CARD_H;
+    let mut fit_h = seq[sel_item.min(seq.len().saturating_sub(1))].height();
     for idx in (0..sel_item).rev() {
         let ih = seq[idx].height();
         if fit_h + ih > view_h {
@@ -510,6 +685,8 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
         .count();
     let mut imgs = Vec::new();
     let mut visible_cards = 0usize;
+    // A group rule still running across sub rows of the previous card.
+    let mut rule_pending = false;
     let mut y = area.y as i32;
     for item in &seq[start_idx..] {
         let ih = item.height();
@@ -530,6 +707,87 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     ),
                 ]);
                 draw_line(frame, rect(area.x as i32, y, area.width as i32, 1), line);
+            }
+            Item::Sub {
+                agent,
+                name,
+                state,
+                model,
+                depth,
+            } => {
+                let _ = agent;
+                // Sub rows hang 2 columns past the card text start, under the
+                // parent avatar's right edge; the mini avatar (2x1) sits
+                // there, then the name. Badge and model land on the same
+                // absolute columns as the cards (badge ends at
+                // area.right()-MODEL_COL_W-1), so one invisible table spans
+                // cards and subs. Blue marks subagents.
+                let model = short_model(model);
+                let selected_sub = app
+                    .sub_sel
+                    .as_deref()
+                    .is_some_and(|p| p.ends_with(&format!("/{}.jsonl", name)));
+                let style = if selected_sub {
+                    app.styles.selected_title()
+                } else if *state == State::Done {
+                    app.styles.dim()
+                } else {
+                    app.styles.fg(12)
+                };
+                let x0 = area.x as i32 + AVATAR_COLS as i32 + 1 + 2 * (*depth as i32);
+                let text_x = x0 + MINI_AVATAR_COLS as i32 + 1;
+                let avail = (area.x as i32 + area.width as i32 - text_x).max(0);
+                let right_w = (BADGE_COL_W + 1 + MODEL_COL_W)
+                    .min((avail.max(0)) / 2);
+                let badge_text = badge(*state);
+                let bw = display_width(&badge_text) as i32;
+                let name_w = (avail - right_w).max(0);
+                let name_text = clip(name, name_w);
+                let name_gap = (name_w - display_width(&name_text) as i32).max(0);
+                let badge_pad = (right_w - 1 - MODEL_COL_W - bw).max(0);
+                let mut spans = vec![
+                    Span::styled(
+                        format!(
+                            "{}{}{}",
+                            "  ".repeat(*depth),
+                            name_text,
+                            " ".repeat(name_gap as usize)
+                        ),
+                        style,
+                    ),
+                    Span::styled(" ".repeat(badge_pad as usize), style),
+                    Span::styled(badge_text, badge_style(app, *state)),
+                ];
+                if !model.is_empty() {
+                    spans.push(Span::styled(format!(" {model}"), app.styles.dim()));
+                }
+                draw_line(
+                    frame,
+                    rect(text_x, y, avail, 1),
+                    Line::from(spans),
+                );
+                let slot = Slot {
+                    name: name.clone(),
+                    x: 0,
+                    y: 0,
+                    cols: MINI_AVATAR_COLS,
+                    rows: MINI_AVATAR_ROWS,
+                };
+                imgs.extend(avatar::place_in(
+                    &[slot],
+                    x0,
+                    y,
+                    MINI_AVATAR_COLS as i32,
+                    1,
+                    &app.pics,
+                ));
+                // Keep a pending group rule running through the sub rows.
+                if rule_pending {
+                    if let Some(cell) = frame.buffer_mut().cell_mut((area.x + 2, y as u16)) {
+                        cell.set_symbol("┃");
+                        cell.set_style(app.styles.dim());
+                    }
+                }
             }
             Item::Card {
                 idx,
@@ -552,9 +810,16 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 if card.width > 0 {
                     let w = card.width as i32;
                     let pad = " ".repeat(AVATAR_COLS as usize + 1);
+                    // Fixed right-hand columns for every card: badge right-
+                    // aligned in its column, model left-aligned after it, so
+                    // the invisible table lines up across cards regardless of
+                    // agent name or badge width.
+                    let right_w = (BADGE_COL_W + 1 + MODEL_COL_W)
+                        .min(((w - pad.len() as i32).max(0)) / 2);
                     let badge_text = badge(ag.state);
                     let bw = display_width(&badge_text) as i32;
-                    let avail = (w - pad.len() as i32 - bw).max(0);
+                    let model_text = short_model(&ag.model);
+                    let avail = (w - pad.len() as i32 - right_w).max(0);
                     let name_text = clip(&ag.name, avail);
                     let gap = (avail - display_width(&name_text) as i32).max(0);
                     let title_style = if selected {
@@ -562,13 +827,19 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     } else {
                         app.styles.bold()
                     };
-                    let name_line = Line::from(vec![
+                    let badge_pad = (right_w - 1 - MODEL_COL_W - bw).max(0);
+                    let mut name_spans = vec![
                         Span::styled(
                             format!("{pad}{name_text}{}", " ".repeat(gap as usize)),
                             title_style,
                         ),
+                        Span::styled(" ".repeat(badge_pad as usize), app.styles.dim()),
                         Span::styled(badge_text, badge_style(app, ag.state)),
-                    ]);
+                    ];
+                    if !model_text.is_empty() {
+                        name_spans.push(Span::styled(format!(" {model_text}"), app.styles.dim()));
+                    }
+                    let name_line = Line::from(name_spans);
                     let dir_line = Line::from(Span::styled(
                         clip(&format!("{pad}{}", ag.cwd), w),
                         app.styles.dim(),
@@ -596,34 +867,67 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     // after the card text. The root's rule starts on its avatar's
                     // top row, under the picture, and runs down through its group.
                     // A child's ┣━ (┗━ for the group's last card) sits on its name
-                    // row, the card's top row; the last child's rule ends there.
+                    // row, the card's top row; the last child's rule ends there —
+                    // or, when the last card has subagents, at its last sub row,
+                    // which is drawn below via `rule_pending`.
                     let first = card.y as i32;
-                    let last = if *last_in_group {
+                    let ends_here = *last_in_group && !has_visible_subs(&app.agents[*idx].subs, app.show_inactive);
+                    let last = if ends_here {
                         card.y as i32
                     } else {
                         card.y as i32 + CARD_H - 1
                     };
-                    for row in first..=last {
-                        let name_row = *grouped && row == card.y as i32;
-                        let sym = if name_row {
-                            if *last_in_group {
-                                "┗"
-                            } else {
-                                "┣"
+                    rule_pending = !ends_here;
+                    match (*grouped, *last_in_group) {
+                        (true, true) if !ends_here => {
+                            // Last card with subs: rule runs to the card bottom.
+                            for row in first..=last {
+                                if let Some(cell) =
+                                    frame.buffer_mut().cell_mut((area.x + 2, row as u16))
+                                {
+                                    cell.set_symbol("┃");
+                                    cell.set_style(app.styles.dim());
+                                }
                             }
-                        } else {
-                            "┃"
-                        };
-                        if let Some(cell) = frame.buffer_mut().cell_mut((area.x + 2, row as u16)) {
-                            cell.set_symbol(sym);
-                            cell.set_style(app.styles.dim());
-                        }
-                        if name_row {
                             if let Some(cell) =
-                                frame.buffer_mut().cell_mut((area.x + 3, row as u16))
+                                frame.buffer_mut().cell_mut((area.x + 2, card.y as u16))
+                            {
+                                cell.set_symbol("┣");
+                                cell.set_style(app.styles.dim());
+                            }
+                            if let Some(cell) =
+                                frame.buffer_mut().cell_mut((area.x + 3, card.y as u16))
                             {
                                 cell.set_symbol("━");
                                 cell.set_style(app.styles.dim());
+                            }
+                        }
+                        _ => {
+                            for row in first..=last {
+                                let name_row = *grouped && row == card.y as i32;
+                                let sym = if name_row {
+                                    if *last_in_group {
+                                        "┗"
+                                    } else {
+                                        "┣"
+                                    }
+                                } else {
+                                    "┃"
+                                };
+                                if let Some(cell) =
+                                    frame.buffer_mut().cell_mut((area.x + 2, row as u16))
+                                {
+                                    cell.set_symbol(sym);
+                                    cell.set_style(app.styles.dim());
+                                }
+                                if name_row {
+                                    if let Some(cell) =
+                                        frame.buffer_mut().cell_mut((area.x + 3, row as u16))
+                                    {
+                                        cell.set_symbol("━");
+                                        cell.set_style(app.styles.dim());
+                                    }
+                                }
                             }
                         }
                     }
@@ -633,6 +937,30 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
         y += ih;
     }
     (imgs, cards_before, visible_cards)
+}
+
+/// Whether any subagent in the subtree has a visible row.
+fn has_visible_subs(subs: &[crate::model::Sub], show: bool) -> bool {
+    subs.iter()
+        .any(|s| visible_sub(s, show) || has_visible_subs(&s.subs, show))
+}
+
+/// The model label for the cards column: the part after the last `/`
+/// (`opencode-go/muse-ember-1.1` → `muse-ember-1.1`), truncated to 18
+/// columns. Empty when the agent has no model yet.
+fn short_model(model: &str) -> String {
+    if model.is_empty() {
+        return String::new();
+    }
+    let base = model.rsplit('/').next().unwrap_or(model);
+    clip(base, 18)
+}
+
+/// Whether a subagent's row shows: always for working/waiting, for
+/// done/idle only when `show_inactive` is on. Children of a hidden row
+/// still show at their own depth when active.
+fn visible_sub(s: &crate::model::Sub, show: bool) -> bool {
+    show || matches!(s.state, State::Working | State::Waiting)
 }
 
 /// Column width of the timeline lane labels (worktree dir names).
@@ -1073,8 +1401,13 @@ fn badge(s: State) -> String {
         State::Working => "●",
         State::Waiting => "◆",
         State::Idle => "○",
+        State::Done => "✓",
     };
-    format!("[{icon} {}]", s.as_str().to_uppercase())
+    let label = match s {
+        State::Done => "DONE",
+        _ => return format!("[{icon} {}]", s.as_str().to_uppercase()),
+    };
+    format!("[{icon} {label}]")
 }
 
 /// Green when working, amber when waiting, grey otherwise.
@@ -1082,6 +1415,7 @@ fn badge_style(app: &App, s: State) -> Style {
     match s {
         State::Working => app.styles.fg(2),
         State::Waiting => app.styles.fg(3),
+        State::Done => app.styles.fg(6),
         State::Idle => app.styles.dim(),
     }
 }
@@ -1125,8 +1459,15 @@ fn chat_header(app: &App) -> Line<'static> {
         return Line::from(Span::styled("CONVERSATION", app.styles.title()));
     }
     let ag = &app.agents[app.sel];
+    let who = match &app.sub_sel {
+        Some(p) => match App::find_sub_pub(&ag.subs, p) {
+            Some(s) => format!("{} / {}", ag.name, s.name),
+            None => ag.name.clone(),
+        },
+        None => ag.name.clone(),
+    };
     let mut spans = vec![
-        Span::styled(format!("CONVERSATION: {}", ag.name), app.styles.title()),
+        Span::styled(format!("CONVERSATION: {who}"), app.styles.title()),
         Span::raw(" <-> team"),
     ];
     if app.chat_back > 0 {
