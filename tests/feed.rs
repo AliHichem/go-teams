@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use go_teams::feed::Feed;
 use go_teams::model;
 use go_teams::source::Kind;
-use go_teams::sources::{Claude, Omp};
+use go_teams::sources::{Claude, Omp, OpenCode};
 use go_teams::status::State;
 
 fn fake_proc(root: &Path, pid: u32, argv: &[&str], cwd: &str) -> PathBuf {
@@ -308,4 +308,120 @@ fn poll_mixes_sources_with_distinct_kinds() {
     f.poll().unwrap();
     assert_eq!(f.live()[2].session.records.len(), 3);
     assert_eq!(f.live()[2].session.last.role, "user");
+}
+
+/// OpenCode: sessions come from a temp SQLite database. The top session is
+/// claimed by a fake `opencode` process in its directory; its child
+/// session rides the subagent walk and is named by title. Appending a
+/// message row is picked up by the next poll.
+#[test]
+fn poll_reads_opencode_database_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let db_path = root.path().join("opencode.db");
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL, \
+         title TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, \
+         time_archived INTEGER); \
+         CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, \
+         type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, \
+         time_updated INTEGER NOT NULL, data TEXT NOT NULL); \
+         CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, \
+         ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, \
+         time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL, \
+         PRIMARY KEY (message_id, ordinal));",
+    )
+    .unwrap();
+    let sess = |id: &str, parent: Option<&str>, title: &str, created: i64| {
+        db.execute(
+            "INSERT INTO session_v2 VALUES (?1,?2,'/app/oc',?3,?4,?4,NULL)",
+            rusqlite::params![id, parent, title, created],
+        )
+        .unwrap();
+    };
+    sess("ses_top", None, "OC top", now - 60_000);
+    sess("ses_child", Some("ses_top"), "OC child work", now - 30_000);
+    sess("ses_old", None, "OC earlier", now - 3_600_000);
+    drop(db);
+    // Messages need their own connection lifetime below via a reopen.
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute(
+        "INSERT INTO session_message VALUES ('msg_u1','ses_top','user',1,?1,?1,'{\"text\":\"oc hi\"}')",
+        [now - 50_000],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_message VALUES ('msg_a1','ses_top','assistant',2,?1,?1,'{\"model\":{\"id\":\"oc-m\"},\"tokens\":{\"input\":6,\"output\":5}}')",
+        [now - 40_000],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_part VALUES ('msg_a1','ses_top',0,'text',NULL,?1,?1,'{\"type\":\"text\",\"text\":\"oc hello\"}')",
+        [now - 40_000],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_part VALUES ('msg_a1','ses_top',1,'tool',NULL,?1,?1,'{\"type\":\"tool\",\"tool\":\"bash\",\"state\":{\"status\":\"completed\"}}')",
+        [now - 39_999],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_message VALUES ('msg_c1','ses_child','user',1,?1,?1,'{\"text\":\"child hi\"}')",
+        [now - 20_000],
+    )
+    .unwrap();
+    drop(db);
+
+    let proc = root.path().join("proc");
+    fake_proc(&proc, 777, &["opencode"], "/app/oc");
+    let mut f = Feed::new(vec![Box::new(OpenCode::new(&db_path, &proc))]);
+    f.poll().unwrap();
+
+    let live = f.live();
+    assert_eq!(live.len(), 1);
+    let top = &live[0];
+    assert_eq!(top.kind, Kind::OpenCode);
+    assert_eq!(top.pid, 777);
+    assert_eq!(top.cwd, "/app/oc");
+    assert_eq!(top.path, "ses_top");
+    assert_eq!(top.session.id, "ses_top");
+    assert_eq!(top.session.title, "OC top");
+    assert_eq!(top.session.model_tokens["oc-m"], 11);
+    let texts: Vec<&str> = top.session.records.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(texts, ["oc hi", "oc hello"]);
+    assert!(top.session.last.tool_calls);
+
+    let subs = f.subs();
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs["ses_child"].parent_session, "ses_top");
+
+    let agents = model::fold_with(live, subs, SystemTime::now());
+    assert_eq!(agents[0].key, "opencode:ses_top");
+    assert_eq!(agents[0].kind, Kind::OpenCode);
+    assert_eq!(agents[0].subs.len(), 1);
+    assert_eq!(agents[0].subs[0].name, "OC child work");
+
+    // Earlier sessions in the directory, labelled by title.
+    let earlier = f.earlier(Kind::OpenCode, "/app/oc", "ses_top");
+    assert_eq!(earlier.len(), 1);
+    assert_eq!(earlier[0].path, "ses_old");
+    assert_eq!(f.label(Kind::OpenCode, Path::new("ses_top")), "OC top");
+
+    // A new message row appears on the next poll.
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute(
+        "INSERT INTO session_message VALUES ('msg_u2','ses_top','user',3,?1,?1,'{\"text\":\"again\"}')",
+        [now + 5_000],
+    )
+    .unwrap();
+    db.execute("UPDATE session_v2 SET time_updated=?1 WHERE id='ses_top'", [now + 6_000]).unwrap();
+    drop(db);
+    std::thread::sleep(Duration::from_millis(5));
+    f.poll().unwrap();
+    assert_eq!(f.live()[0].session.records.len(), 3);
+    assert_eq!(f.live()[0].session.last.role, "user");
 }

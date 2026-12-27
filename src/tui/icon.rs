@@ -27,6 +27,7 @@ pub fn generate(kind: Kind, id: u32) -> Avatar {
     let rgba = match kind {
         Kind::Claude => claude_rgba(),
         Kind::Omp => omp_rgba(),
+        Kind::OpenCode => opencode_rgba(),
     };
     Avatar { name: name(kind), id, width: SIZE, height: SIZE, rgba }
 }
@@ -39,6 +40,27 @@ const CLAUDE_PATH: &str = concat!(
     "57.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.521",
     "4.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z",
 );
+
+/// OpenCode's frame path (viewBox 0 0 24 24), from Simple Icons (CC0); the
+/// mark is black on light themes, rendered near-white for dark terminals.
+const OPENCODE_PATH: &str = "M22 24H2V0h20zM17 4.8H7v14.4h10z";
+const OPENCODE_BRAND: [u8; 3] = [0xE8, 0xE8, 0xE8];
+
+fn opencode_rgba() -> Vec<u8> {
+    let edges = flatten(OPENCODE_PATH);
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for j in 0..SIZE {
+        for i in 0..SIZE {
+            let cov = coverage(&edges, i, j, SIZE as f64 / 24.0);
+            let k = ((j * SIZE + i) * 4) as usize;
+            if cov > 0.0 {
+                rgba[k..k + 3].copy_from_slice(&OPENCODE_BRAND);
+            }
+            rgba[k + 3] = (cov * 255.0) as u8;
+        }
+    }
+    rgba
+}
 
 /// omp's "M" path (viewBox 0 0 64 64), from omp.sh's favicon.
 const OMP_PATH: &str = "M10 14h45v9h-9v33h-9V23h-9v22h-9V23h-9z";
@@ -271,6 +293,38 @@ mod tests {
         // Rounded corner is outside the square; empty interior is the bg.
         assert_eq!(pic.pixel(0, 0)[3], 0);
         assert_eq!(pic.pixel(24, 6), [0x0F, 0x0A, 0x14, 255]);
+    }
+
+    #[test]
+    fn half_block_fallback_fills_frame_icon_by_coverage() {
+        use crate::tui::avatar::{HalfBlocks, Placement};
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        use ratatui::widgets::Widget;
+        let pic = generate(Kind::OpenCode, 1);
+        let placement = Placement { name: pic.name.clone(), col: 0, row: 0, cols: 2, rows: 1 };
+        let area = Rect { x: 0, y: 0, width: 4, height: 2 };
+        let mut buf = Buffer::empty(area);
+        HalfBlocks { placements: &[placement], pics: &[pic] }.render(area, &mut buf);
+        // Not four corner points (a hollow square): both cells are filled
+        // block cells. The frame's centre is empty, so neither cell is a
+        // plain space.
+        for x in 0..2 {
+            let cell = &buf[(x, 0)];
+            assert!(
+                cell.symbol() == "▀" || cell.symbol() == "▄",
+                "cell {x} symbol {:?}",
+                cell.symbol()
+            );
+        }
+    }
+
+    #[test]
+    fn opencode_mark_is_a_frame_with_hollow_center() {
+        let pic = generate(Kind::OpenCode, 1);
+        assert_eq!(pic.name, "icon:opencode");
+        assert_eq!(pic.pixel(24, 4)[3], 255);
+        assert_eq!(pic.pixel(24, 24)[3], 0);
     }
 
     #[test]

@@ -2,9 +2,9 @@
 
 > ⚠️ **Vibe-coded project.** Written in a flow state with AI assistance. Not recommended for people who are sensitive to AI-generated code, or who expect every line to have been hand-typed by a human at 2 a.m.
 
-Read-only terminal UI showing every running omp session and Claude Code session on the machine, its conversation, subagents, and state — in one live board. Start a session anywhere, and it appears here within half a second; close it, and it disappears.
+Read-only terminal UI showing every running omp, Claude Code, and OpenCode session on the machine, its conversation, subagents, and state — in one live board. Start a session anywhere, and it appears here within half a second; close it, and it disappears.
 
-`go-teams` never writes to omp's or Claude's state, transcripts, or the process table. It only reads them.
+`go-teams` never writes to omp's, Claude's, or OpenCode's state, transcripts, or the process table. It only reads them.
 
 ![go-teams board: agent cards with vendor icons and a subagent tree (left), earlier sessions and the selected conversation (right), stats and timeline lanes below](assets/screenshot-board.webp)
 
@@ -35,7 +35,7 @@ Sessions appear and exit, and new transcript messages arrive, without a restart 
 
 - Linux (sessions are found by scanning `/proc`)
 - A Rust toolchain to build (edition 2021); [`just`](https://github.com/casey/just) is optional — every recipe has a plain `cargo` equivalent below
-- omp sessions running on this machine, with transcripts under `~/.omp/agent/sessions/`; Claude Code sessions, with transcripts under `~/.claude/projects/` (bound to processes by newest file in the worktree's slug directory — see `.agent/context/SOURCES.md`)
+- omp sessions running on this machine, with transcripts under `~/.omp/agent/sessions/`; Claude Code sessions, with transcripts under `~/.claude/projects/` (bound to processes by newest file in the worktree's slug directory); OpenCode sessions from `~/.local/share/opencode/opencode.db` (claimed by `opencode` processes by directory, else by recent update — see `.agent/context/SOURCES.md`)
 
 ## Build and run
 
@@ -113,6 +113,7 @@ src/main.rs        flags, -print snapshot, TUI entry, source registration
 src/source.rs      Kind + Source trait (scan, reader, earlier, subagents)
 src/sources/omp.rs omp: /proc scan, terminal map, JSONL parser, earlier sessions
 src/sources/claude.rs claude: /proc scan, slug-dir binding, JSONL parser, earlier sessions
+src/sources/opencode.rs opencode: SQLite sessions (v2 tables), claim+recency discovery, DB reader
 src/transcript.rs  normalized transcript types + tailing Reader
 src/feed.rs        500 ms polling over sources, transcript + subagent walks
 src/model.rs       fold sessions into agents/subagent trees

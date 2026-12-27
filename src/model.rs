@@ -159,10 +159,17 @@ pub fn tree(root: &Session, sessions: &std::collections::HashMap<String, Session
             let s = &sessions[p];
             // Spawn order is transcript start; file name breaks ties.
             subs.push(Sub {
-                name: Path::new(p)
-                    .file_stem()
-                    .map(|x| x.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                // File sources name subs by transcript stem (the spawn
+                // name); database sources have no file, so their session
+                // title names the sub instead.
+                name: if !p.ends_with(".jsonl") && !s.title.is_empty() {
+                    s.title.clone()
+                } else {
+                    Path::new(p)
+                        .file_stem()
+                        .map(|x| x.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                },
                 state: sub_state(s, now),
                 model: s.model.clone(),
                 subs: build(p, sessions, now, seen),

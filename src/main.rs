@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, FixedOffset};
 use go_teams::feed::Feed;
 use go_teams::model::{self, Agent};
-use go_teams::sources::{Claude, Omp};
+use go_teams::sources::{Claude, Omp, OpenCode};
 
 const USAGE: &str = "usage: go-teams [-print] [-tail N]";
 
@@ -94,7 +94,24 @@ fn new_feed() -> Feed {
             omp_agent_dir().join("sessions"),
         )),
         Box::new(Claude::new("/proc", claude_config_dir().join("projects"))),
+        Box::new(OpenCode::new(opencode_db(), "/proc")),
     ])
+}
+
+/// OpenCode's database: $XDG_DATA_HOME/opencode/opencode.db, else
+/// ~/.local/share/opencode/opencode.db.
+fn opencode_db() -> PathBuf {
+    if let Some(d) = std::env::var_os("XDG_DATA_HOME") {
+        if !d.is_empty() {
+            return PathBuf::from(d).join("opencode").join("opencode.db");
+        }
+    }
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    PathBuf::from(home)
+        .join(".local")
+        .join("share")
+        .join("opencode")
+        .join("opencode.db")
 }
 
 fn run(w: &mut impl Write, tail: usize) -> io::Result<()> {

@@ -4,6 +4,8 @@
 
 pub mod claude;
 pub mod omp;
+pub mod opencode;
 
 pub use claude::Claude;
 pub use omp::Omp;
+pub use opencode::OpenCode;
