@@ -1,12 +1,13 @@
-//! Vendor icons shown before each agent's name: the actual Claude, omp
-//! and Codex marks, rasterized from their SVG path data into small RGBA
+//! Vendor icons shown before each agent's name: the actual Claude, omp,
+//! Codex and Cursor marks, rasterized from their SVG path data into small RGBA
 //! pictures ([`super::avatar::Avatar`]) placed 2×1 cells — a square-pixel
 //! block at terminal cell aspect — between the avatar and the name. With
 //! Kitty they're placed as images; without, the half-block fallback
 //! samples them like avatars. Marks: Claude's starburst from Simple Icons
 //! (CC0, fill #D97757), omp's "M" from omp.sh's favicon (can1357/oh-my-pi,
-//! MIT; pink→purple→cyan gradient on a dark rounded square), and Codex's
-//! knot (white on transparent; the `>_` prompt is its cut-out).
+//! MIT; pink→purple→cyan gradient on a dark rounded square), Codex's
+//! knot (white on transparent; the `>_` prompt is its cut-out), and
+//! Cursor's cube (white on transparent).
 
 use crate::source::Kind;
 use crate::tui::avatar::{inside_rounded, Avatar};
@@ -29,6 +30,7 @@ pub fn generate(kind: Kind, id: u32) -> Avatar {
         Kind::Claude => claude_rgba(),
         Kind::Omp => omp_rgba(),
         Kind::Codex => codex_rgba(),
+        Kind::Cursor => cursor_rgba(),
     };
     Avatar { name: name(kind), id, width: SIZE, height: SIZE, rgba }
 }
@@ -65,6 +67,30 @@ fn codex_rgba() -> Vec<u8> {
     for j in 0..SIZE {
         for i in 0..SIZE {
             let cov = coverage(&edges, i, j, SIZE as f64 / 24.0);
+            let k = ((j * SIZE + i) * 4) as usize;
+            if cov > 0.0 {
+                rgba[k..k + 3].copy_from_slice(&CODEX_BRAND);
+            }
+            rgba[k + 3] = (cov * 255.0) as u8;
+        }
+    }
+    rgba
+}
+
+/// Cursor's cube mark (viewBox 0 0 466.73 532.09).
+const CURSOR_PATH: &str = "M457.43 125.94 244.42 2.96a22.13 22.13 0 0 0-22.12 0L9.3 125.94C3.55 129.26 0 135.4 0 142.05v247.99c0 6.65 3.55 12.79 9.3 16.11l213.01 122.98a22.13 22.13 0 0 0 22.12 0l213.01-122.98c5.75-3.32 9.3-9.46 9.3-16.11V142.05c0-6.65-3.55-12.79-9.3-16.11zm-13.38 26.05L238.42 508.15c-1.39 2.4-5.06 1.42-5.06-1.36V273.58c0-4.66-2.49-8.97-6.53-11.31L24.87 145.67c-2.4-1.39-1.42-5.06 1.36-5.06h411.26c5.84 0 9.49 6.33 6.57 11.39h-.01Z";
+
+fn cursor_rgba() -> Vec<u8> {
+    // Centre the narrower-than-tall viewBox in the square raster.
+    let dx = (532.09 - 466.73) / 2.0;
+    let edges: Vec<((f64, f64), (f64, f64))> = flatten(CURSOR_PATH)
+        .into_iter()
+        .map(|((x1, y1), (x2, y2))| ((x1 + dx, y1), (x2 + dx, y2)))
+        .collect();
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for j in 0..SIZE {
+        for i in 0..SIZE {
+            let cov = coverage(&edges, i, j, SIZE as f64 / 532.09);
             let k = ((j * SIZE + i) * 4) as usize;
             if cov > 0.0 {
                 rgba[k..k + 3].copy_from_slice(&CODEX_BRAND);
@@ -388,6 +414,18 @@ mod tests {
         for ((x1, y1), (x2, y2)) in &edges {
             assert!(x1.abs() <= 25.0 && x2.abs() <= 25.0 && y1.abs() <= 25.0 && y2.abs() <= 25.0);
         }
+    }
+
+    #[test]
+    fn cursor_mark_is_filled_on_the_left_face_and_empty_at_corners() {
+        let pic = generate(Kind::Cursor, 1);
+        assert_eq!(pic.name, "icon:cursor");
+        // Left face of the cube (viewBox ~(133, 250) after centring).
+        assert_eq!(pic.pixel(12, 22), [0xFF, 0xFF, 0xFF, 255]);
+        assert_eq!(pic.pixel(0, 0)[3], 0);
+        assert_eq!(pic.pixel(47, 0)[3], 0);
+        assert_eq!(pic.pixel(0, 47)[3], 0);
+        assert_eq!(pic.pixel(47, 47)[3], 0);
     }
 
     #[test]

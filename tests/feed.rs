@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use go_teams::feed::Feed;
 use go_teams::model;
 use go_teams::source::Kind;
-use go_teams::sources::{Claude, Codex, Omp};
+use go_teams::sources::{Claude, Codex, Cursor, Omp};
 use go_teams::status::State;
 
 fn fake_proc(root: &Path, pid: u32, argv: &[&str], cwd: &str) -> PathBuf {
@@ -360,4 +360,56 @@ fn poll_reads_codex_rollout() {
     f.poll().unwrap();
     assert_eq!(f.live()[0].session.records.len(), 3);
     assert_eq!(f.live()[0].session.last.role, "user");
+}
+
+/// A Cursor Agent CLI session flows through the same feed and fold: the
+/// `agent` process claims the newest mirror in its slug directory, the
+/// prompt envelope is unwrapped, and appends arrive on the next poll.
+#[test]
+fn poll_reads_cursor_transcript() {
+    let root = tempfile::tempdir().unwrap();
+    let projects = root.path().join("projects");
+    let chats = root.path().join("chats");
+    let id = "66666666-6666-6666-6666-666666666666";
+    let file = projects
+        .join("app-z")
+        .join("agent-transcripts")
+        .join(id)
+        .join(format!("{id}.jsonl"));
+    write(
+        &file,
+        &[
+            r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Thursday, Sep 3, 2026, 6:52 AM (UTC-7)</timestamp><user_query>cursor hi</user_query>"}]}}"#.into(),
+            r#"{"role":"assistant","message":{"content":[{"type":"text","text":"cursor hello"}]}}"#.into(),
+            r#"{"type":"turn_ended"}"#.into(),
+        ],
+    );
+    let proc_root = root.path().join("proc");
+    fake_proc(&proc_root, 4244, &["agent"], "/app/z");
+
+    let mut f = Feed::new(vec![Box::new(Cursor::new(&proc_root, &projects, &chats))]);
+    f.poll().unwrap();
+
+    let live = f.live();
+    assert_eq!(live.len(), 1);
+    let s = &live[0];
+    assert_eq!(s.kind, Kind::Cursor);
+    assert_eq!(s.pid, 4244);
+    assert_eq!(s.session.id, id);
+    let texts: Vec<&str> = s.session.records.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(texts, ["cursor hi", "cursor hello"]);
+    assert_eq!(s.session.records[0].time.map(|t| t.to_rfc3339()), Some("2026-09-03T06:52:00-07:00".into()));
+
+    let agents = model::fold_with(live, f.subs(), SystemTime::now());
+    assert_eq!(agents[0].key, format!("cursor:{id}"));
+    assert_eq!(agents[0].state, State::Waiting);
+    assert_eq!(f.label(Kind::Cursor, &file), "cursor hi");
+
+    append(
+        &file,
+        r#"{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Shell","input":{"command":"ls"}}]}}"#,
+    );
+    f.poll().unwrap();
+    assert_eq!(f.live()[0].session.last.role, "assistant");
+    assert!(f.live()[0].session.last.tool_calls);
 }

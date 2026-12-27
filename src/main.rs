@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, FixedOffset};
 use go_teams::feed::Feed;
 use go_teams::model::{self, Agent};
-use go_teams::sources::{Claude, Codex, Omp};
+use go_teams::sources::{Claude, Codex, Cursor, Omp};
 
 const USAGE: &str = "usage: go-teams [-print] [-tail N]";
 
@@ -82,6 +82,28 @@ fn claude_config_dir() -> PathBuf {
     PathBuf::from(home).join(".claude")
 }
 
+/// Cursor's config directory: $CURSOR_CONFIG_DIR or ~/.cursor.
+fn cursor_config_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("CURSOR_CONFIG_DIR") {
+        if !d.is_empty() {
+            return PathBuf::from(d);
+        }
+    }
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    PathBuf::from(home).join(".cursor")
+}
+
+/// Cursor's projects directory: $CURSOR_DATA_DIR/projects when
+/// $CURSOR_DATA_DIR is set, else under the config directory.
+fn cursor_projects_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("CURSOR_DATA_DIR") {
+        if !d.is_empty() {
+            return PathBuf::from(d).join("projects");
+        }
+    }
+    cursor_config_dir().join("projects")
+}
+
 /// Codex's home directory: $CODEX_HOME or ~/.codex.
 fn codex_home() -> PathBuf {
     if let Some(d) = std::env::var_os("CODEX_HOME") {
@@ -98,7 +120,9 @@ fn codex_home() -> PathBuf {
 /// under ~/.omp/agent/sessions. Claude: `claude` processes under /proc,
 /// transcripts under ~/.claude/projects (see sources::claude). Codex:
 /// `codex` processes under /proc, rollout transcripts under
-/// $CODEX_HOME/sessions (see sources::codex).
+/// $CODEX_HOME/sessions (see sources::codex). Cursor: `agent`/
+/// `cursor-agent` processes under /proc, transcript mirrors under
+/// ~/.muse/projects (see sources::cursor).
 fn new_feed() -> Feed {
     Feed::new(vec![
         Box::new(Omp::new(
@@ -108,6 +132,7 @@ fn new_feed() -> Feed {
         )),
         Box::new(Claude::new("/proc", claude_config_dir().join("projects"))),
         Box::new(Codex::new("/proc", codex_home())),
+        Box::new(Cursor::new("/proc", cursor_projects_dir(), cursor_config_dir().join("chats"))),
     ])
 }
 
