@@ -18,4 +18,4 @@ KITTY | src/tui/kitty.rs (env detection, runtime Kitty query, upload, placement,
 DECISIONS | .agent/context/RUST.md (stack, layout parity, Kitty placement, fallbacks, colour policy)
 TESTS | src/**/*.rs `#[cfg(test)]` modules: tail, status, discover, text, kitty, tui
 ARCHIVE | archive/go/ (original Go module: cmd/, internal/, go.mod, go.sum; not built by default)
-NOTES | README.md is a title only; nothing to route
+NOTES | README.md (usage, flags, keys, env, data sources, troubleshooting)
