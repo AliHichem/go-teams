@@ -1,6 +1,6 @@
 # go-teams
 
-Read-only Rust terminal UI (ratatui, crossterm) showing agent team state. The original Go implementation is archived under `archive/go/` and is not part of the default build.
+Read-only Rust terminal UI (ratatui, crossterm) showing agent team state.
 
 **Context**: `.agent/ROUTING.md` maps architecture, conventions, data sources and migration. Start there and load only the rows your task matches.
 
@@ -10,7 +10,6 @@ Read-only Rust terminal UI (ratatui, crossterm) showing agent team state. The or
 
 - Before completing: `just build` (`cargo build --release`) and `just check` (`cargo test`).
 - Snapshot check without the TUI: `just run -print` (or `cargo run -- -print`).
-- Archived Go code only: `cd archive/go && go vet ./... && go test ./...`.
 
 **Rules**
 

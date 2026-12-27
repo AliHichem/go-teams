@@ -1,2 +1,0 @@
-{"type":"session","version":3,"id":"fx","timestamp":"2026-12-23T09:59:00Z","cwd":"/app/ai-playground/lili"}
-{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-23T10:00:20Z","message":{"role":"user","content":[{"type":"text","text":"status?"}]}}

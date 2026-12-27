@@ -1,15 +1,17 @@
 # Rust implementation decisions
 
 ## Status
-Rust is the main implementation at the repo root (Cargo package `go-teams`). The original Go module was archived under `archive/go/`; it is kept for reference and is not built by the default recipes.
+Rust is the implementation at the repo root (Cargo package `go-teams`). The original Go module was removed (see below); git history keeps it.
 
 ## Stack: ratatui + crossterm
 - Chosen: `ratatui 0.30` (crossterm backend) for the TUI, `base64 0.22` for Kitty uploads, `unicode-width 0.2` for display columns. Avatars are generated procedurally (see below); no image crate.
 - Rejected: reimplementing Bubble Tea's renderer. Ratatui gives the same cell layout in a maintained crate and supports off-screen rendering through `TestBackend` for tests and parity checks.
 
 ## Layout and justfile
-- Chosen: the Rust crate lives at the repo root and `just build` / `just run` / `just check` are Rust. The Go module moved to `archive/go/`.
+- Chosen: the Rust crate lives at the repo root and `just build` / `just run` / `just check` are Rust. The Go module first moved to `archive/go/`.
 - Rejected: keeping Rust under `rust/` with `rs-` prefixed recipes; Rust is now the primary implementation, so the default names belong to it.
+- Chosen (later): delete `archive/go/`. The Rust crate is the sole implementation; the Go original remains in git history.
+- Rejected: keeping `archive/go/` as read-only reference; a second, unbuilt implementation rots and misleads readers about where the product lives.
 
 ## Board view changes after the port
 - On request, the three kanban lanes at the top of the board view were removed (`src/board.rs` deleted, no callers left); the three panes start on the first row; there is no top bar or clock. Pane titles (`AGENTS [n]`, `CONVERSATION`, `SESSION`, `EARLIER SESSIONS`, `STATS`) are bold orange (`Styles::title`, indexed 208).

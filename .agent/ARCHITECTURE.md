@@ -29,8 +29,6 @@ transcript (terminal map, else --restore path) --► sessions --► feed
 last turn --► status::classify --► model::fold
 ```
 
-## Archived Go implementation (`archive/go/`)
-
-The original Go module (module `go-teams`, Go 1.26, Bubble Tea v2 and lipgloss) is kept for reference under `archive/go/`: `cmd/go-teams/main.go` and `internal/{discover,sessions,tail,feed,model,status,board,tui}`. It is not built or checked by the default recipes. Decisions on the Rust stack, layout parity, Kitty placement and fallbacks: `.agent/context/RUST.md`.
+Decisions on the Rust stack, layout parity, Kitty placement and fallbacks: `.agent/context/RUST.md`.
 
 Target: `agent://peers?all&json` replaces the process scan once omp exposes it outside its runtime. See `.agent/context/MIGRATION-PEERS.md`.

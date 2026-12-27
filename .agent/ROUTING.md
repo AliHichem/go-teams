@@ -1,6 +1,6 @@
 # Routing
 
-ARCHITECTURE | .agent/ARCHITECTURE.md (modules, data flow, archive)
+ARCHITECTURE | .agent/ARCHITECTURE.md (modules, data flow)
 CONVENTIONS | .agent/CONVENTIONS.md (style, checks)
 ENTRY | src/main.rs (flags, -print snapshot, launch tui::run)
 BUILD | justfile (build, run, check, rebase, integrate -> target/release/go-teams) ; scripts/git/integrate-worktrees.sh (worktree merge + rebase)
@@ -17,5 +17,4 @@ AVATARS | src/tui/avatar.rs (procedural generator, placement, half blocks)
 KITTY | src/tui/kitty.rs (env detection, runtime Kitty query, upload, placement, cleanup)
 DECISIONS | .agent/context/RUST.md (stack, layout parity, Kitty placement, fallbacks, colour policy)
 TESTS | src/**/*.rs `#[cfg(test)]` modules: tail, status, discover, text, kitty, tui
-ARCHIVE | archive/go/ (original Go module: cmd/, internal/, go.mod, go.sum; not built by default)
 NOTES | README.md (usage, flags, keys, env, data sources, troubleshooting)
