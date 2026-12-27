@@ -1,0 +1,311 @@
+//! Feed integration: a fake `/proc` tree and tempdir transcripts driven
+//! through the real `Feed::poll` → `model::fold` path. Covers discovery,
+//! incremental re-reads, the subagent walk (including a grandchild),
+//! snapshot immutability, process exit, and the feed's delegation to the
+//! selected agent's source (`earlier`/`load`/`label`).
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use go_teams::feed::Feed;
+use go_teams::model;
+use go_teams::source::Kind;
+use go_teams::sources::{Claude, Omp};
+use go_teams::status::State;
+
+fn fake_proc(root: &Path, pid: u32, argv: &[&str], cwd: &str) -> PathBuf {
+    let dir = root.join(pid.to_string());
+    fs::create_dir_all(&dir).unwrap();
+    let mut raw = argv.join("\0");
+    raw.push('\0');
+    fs::write(dir.join("cmdline"), raw).unwrap();
+    symlink(cwd, dir.join("cwd")).unwrap();
+    dir
+}
+
+fn write(path: &Path, lines: &[String]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut f = fs::File::create(path).unwrap();
+    for l in lines {
+        writeln!(f, "{l}").unwrap();
+    }
+}
+
+fn append(path: &Path, line: &str) {
+    // The subagent walk skips unchanged files by mtime; make the append
+    // land in a later mtime tick.
+    std::thread::sleep(Duration::from_millis(5));
+    let mut f = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(f, "{line}").unwrap();
+}
+
+fn session_line(id: &str, cwd: &str, parent: Option<&str>) -> String {
+    match parent {
+        Some(p) => format!(
+            r#"{{"type":"session","id":"{id}","cwd":"{cwd}","parentSession":"{p}","timestamp":"2026-12-24T00:00:00Z"}}"#
+        ),
+        None => format!(
+            r#"{{"type":"session","id":"{id}","cwd":"{cwd}","timestamp":"2026-12-24T00:00:00Z"}}"#
+        ),
+    }
+}
+
+fn msg(role: &str, content: &str) -> String {
+    format!(
+        r#"{{"type":"message","message":{{"role":"{role}","content":"{content}","timestamp":"2026-12-24T00:01:00Z"}}}}"#
+    )
+}
+
+/// A world with one omp session (plus subagent and grandchild transcripts)
+/// and one bare omp process with no transcript.
+struct World {
+    _root: tempfile::TempDir,
+    sessions: PathBuf,
+    proc: PathBuf,
+    omp_dir: PathBuf,
+    parent: PathBuf,
+    sub: PathBuf,
+    leaf: PathBuf,
+    bare_dir: PathBuf,
+    cwd: String,
+}
+
+fn world() -> World {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path();
+    let cwd = "/app/x".to_string();
+    let trs = base.join("transcripts");
+    let parent = trs.join("sess1.jsonl");
+    let sub = trs.join("sess1/Sub.jsonl");
+    let leaf = trs.join("sess1/Sub/Leaf.jsonl");
+
+    write(
+        &parent,
+        &[
+            session_line("s1", &cwd, None),
+            msg("user", "hi"),
+            r#"{"type":"message","message":{"role":"assistant","model":"m1","content":[{"type":"text","text":"hello"}],"usage":{"totalTokens":7},"timestamp":"2026-12-24T00:02:00Z"}}"#.into(),
+        ],
+    );
+    write(
+        &sub,
+        &[
+            session_line("sub1", &cwd, Some(&parent.to_string_lossy())),
+            msg("user", "look into it"),
+        ],
+    );
+    write(
+        &leaf,
+        &[
+            session_line("leaf1", &cwd, Some(&sub.to_string_lossy())),
+            msg("user", "deeper"),
+        ],
+    );
+
+    // An earlier session in the same worktree (slug dir), labelled by title.
+    let sessions = base.join("sessions");
+    let earlier = sessions
+        .join("--app-x--")
+        .join("2026-12-23T00-00-00-000Z_eeeeeeee-1.jsonl");
+    write(
+        &earlier,
+        &[
+            session_line("eeeeeeee-1", &cwd, None),
+            r#"{"type":"title","title":"Old work"}"#.into(),
+            msg("user", "earlier hi"),
+        ],
+    );
+
+    let proc = base.join("proc");
+    let omp_dir = fake_proc(
+        &proc,
+        237760,
+        &["omp", "--restore", &parent.to_string_lossy()],
+        &cwd,
+    );
+    let bare_dir = fake_proc(&proc, 239518, &["omp"], "/app/bare");
+
+    World {
+        _root: root,
+        sessions,
+        proc,
+        omp_dir,
+        parent,
+        sub,
+        leaf,
+        bare_dir,
+        cwd,
+    }
+}
+
+fn feed(w: &World) -> Feed {
+    Feed::new(vec![Box::new(Omp::new(&w.proc, "", &w.sessions))])
+}
+
+#[test]
+fn poll_binds_transcripts_walks_subs_and_folds_agents() {
+    let w = world();
+    let mut f = feed(&w);
+    f.poll().unwrap();
+
+    let live = f.live();
+    assert_eq!(live.len(), 2);
+    let (s1, bare) = (&live[0], &live[1]);
+    assert_eq!(s1.kind, Kind::Omp);
+    assert_eq!(s1.pid, 237760);
+    assert_eq!(s1.cwd, w.cwd);
+    assert_eq!(s1.path, w.parent.to_string_lossy());
+    assert_eq!(s1.session.id, "s1");
+    assert_eq!(s1.session.model, "m1");
+    assert_eq!(s1.session.model_tokens["m1"], 7);
+    let texts: Vec<&str> = s1.session.records.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(texts, ["hi", "hello"]);
+    assert_eq!(s1.session.last.role, "assistant");
+
+    // Bare omp: no transcript, shown by pid only.
+    assert!(bare.path.is_empty());
+    assert!(bare.session.id.is_empty());
+    assert!(bare.session.records.is_empty());
+
+    // Subagent walk: child and grandchild, linked by parentSession.
+    let subs = f.subs();
+    assert_eq!(subs.len(), 2);
+    assert_eq!(
+        subs[w.sub.to_str().unwrap()].parent_session,
+        w.parent.to_string_lossy()
+    );
+    assert_eq!(
+        subs[w.leaf.to_str().unwrap()].parent_session,
+        w.sub.to_string_lossy()
+    );
+
+    // Fold: namespaced keys, subagent tree with the grandchild nested.
+    let agents = model::fold_with(live, subs, SystemTime::now());
+    assert_eq!(agents[0].key, "omp:s1");
+    assert_eq!(agents[0].name, "x");
+    assert_eq!(agents[0].state, State::Waiting);
+    assert_eq!(agents[1].key, "omp:pid:239518");
+    assert_eq!(agents[0].subs.len(), 1);
+    assert_eq!(agents[0].subs[0].name, "Sub");
+    assert_eq!(agents[0].subs[0].state, State::Working);
+    assert_eq!(agents[0].subs[0].subs.len(), 1);
+    assert_eq!(agents[0].subs[0].subs[0].name, "Leaf");
+
+    // Delegation: earlier list, load and label through the feed by kind.
+    let earlier = f.earlier(Kind::Omp, &w.cwd, &s1.path);
+    assert_eq!(earlier.len(), 1);
+    assert_eq!(earlier[0].id, "eeeeeeee");
+    assert!(earlier[0].path.ends_with("eeeeeeee-1.jsonl"));
+    assert_eq!(f.label(Kind::Omp, Path::new(&earlier[0].path)), "Old work");
+    let loaded = f.load(Kind::Omp, Path::new(&earlier[0].path)).unwrap();
+    assert_eq!(loaded.id, "eeeeeeee-1");
+    assert_eq!(loaded.records.len(), 1);
+}
+
+#[test]
+fn appends_are_picked_up_without_mutating_prior_snapshots() {
+    let w = world();
+    let mut f = feed(&w);
+    f.poll().unwrap();
+    let before = f.live()[0].session.clone();
+    assert_eq!(before.records.len(), 2);
+
+    append(
+        &w.parent,
+        r#"{"type":"message","message":{"role":"assistant","model":"m1","content":[{"type":"toolCall","name":"read"}],"timestamp":"2026-12-24T00:03:00Z"}}"#,
+    );
+    append(&w.sub, &msg("assistant", "sub answer"));
+    f.poll().unwrap();
+
+    let after = &f.live()[0];
+    // The snapshot handed out before the append is unchanged.
+    assert_eq!(before.records.len(), 2);
+    assert_eq!(before.last.tool_calls, false);
+    // The new poll sees the tool call and counts the extra assistant message.
+    assert_eq!(after.session.last.role, "assistant");
+    assert!(after.session.last.tool_calls);
+    assert_eq!(after.session.model_msgs["m1"], 2);
+    assert_eq!(after.session.records.len(), 2); // tool-call turn has no text
+
+    // The subagent's append was re-read (mtime changed) and it now reads Done.
+    let subs = f.subs();
+    let sub = &subs[w.sub.to_str().unwrap()];
+    assert_eq!(sub.records.len(), 2);
+    let agents = model::fold_with(f.live(), subs, SystemTime::now());
+    assert_eq!(agents[0].subs[0].state, State::Done);
+}
+
+#[test]
+fn exited_processes_leave_the_feed() {
+    let w = world();
+    let mut f = feed(&w);
+    f.poll().unwrap();
+    assert_eq!(f.live().len(), 2);
+    assert_eq!(f.subs().len(), 2);
+
+    fs::remove_dir_all(&w.omp_dir).unwrap();
+    fs::remove_dir_all(&w.bare_dir).unwrap();
+    f.poll().unwrap();
+
+    assert!(f.live().is_empty());
+    assert!(f.subs().is_empty());
+}
+
+/// Two registered sources polled by one feed: omp (pid-only bare process
+/// plus the session world above) and Claude (slug-dir transcript). Kinds,
+/// keys and states stay separate; appends to the Claude transcript are
+/// picked up on the next poll.
+#[test]
+fn poll_mixes_sources_with_distinct_kinds() {
+    let w = world();
+    let croot = tempfile::tempdir().unwrap();
+    let projects = croot.path().join("projects");
+    let cfile = projects
+        .join("-app-y")
+        .join("33333333-3333-3333-3333-333333333333.jsonl");
+    write(
+        &cfile,
+        &[
+            r#"{"type":"mode","sessionId":"33333333-3333-3333-3333-333333333333"}"#.into(),
+            r#"{"type":"user","cwd":"/app/y","sessionId":"33333333-3333-3333-3333-333333333333","message":{"role":"user","content":"claude hi"},"timestamp":"2026-12-24T00:01:00Z"}"#.into(),
+            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-x","content":[{"type":"text","text":"claude hello"}],"usage":{"input_tokens":4,"output_tokens":6},"timestamp":"2026-12-24T00:02:00Z"}}"#.into(),
+        ],
+    );
+    let cproc = croot.path().join("proc");
+    fake_proc(&cproc, 4242, &["claude"], "/app/y");
+
+    let mut f = Feed::new(vec![
+        Box::new(Omp::new(&w.proc, "", &w.sessions)),
+        Box::new(Claude::new(&cproc, &projects)),
+    ]);
+    f.poll().unwrap();
+
+    let live = f.live();
+    assert_eq!(live.len(), 3);
+    let kinds: Vec<Kind> = live.iter().map(|l| l.kind).collect();
+    assert_eq!(kinds, [Kind::Omp, Kind::Omp, Kind::Claude]);
+    let claude = &live[2];
+    assert_eq!(claude.pid, 4242);
+    assert_eq!(claude.session.id, "33333333-3333-3333-3333-333333333333");
+    assert_eq!(claude.session.model_tokens["claude-x"], 10);
+    assert_eq!(claude.session.records.len(), 2);
+
+    let agents = model::fold_with(live, f.subs(), SystemTime::now());
+    let keys: Vec<&str> = agents.iter().map(|a| a.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["omp:s1", "omp:pid:239518", "claude:33333333-3333-3333-3333-333333333333"]
+    );
+    assert_eq!(agents[2].state, State::Waiting);
+
+    append(
+        &cfile,
+        r#"{"type":"user","message":{"role":"user","content":"again"},"timestamp":"2026-12-24T00:03:00Z"}"#,
+    );
+    f.poll().unwrap();
+    assert_eq!(f.live()[2].session.records.len(), 3);
+    assert_eq!(f.live()[2].session.last.role, "user");
+}

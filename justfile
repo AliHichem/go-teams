@@ -14,8 +14,8 @@ build:
 run *args: build
     ./{{bin}} {{args}}
 
-# Test the crate
-check:
+# Test the crate (unit + integration)
+test:
     cargo test
 
 # Rebase the current worktree branch onto master

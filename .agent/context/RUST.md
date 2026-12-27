@@ -8,7 +8,7 @@ Rust is the implementation at the repo root (Cargo package `go-teams`). The orig
 - Rejected: reimplementing Bubble Tea's renderer. Ratatui gives the same cell layout in a maintained crate and supports off-screen rendering through `TestBackend` for tests and parity checks.
 
 ## Layout and justfile
-- Chosen: the Rust crate lives at the repo root and `just build` / `just run` / `just check` are Rust. The Go module first moved to `archive/go/`.
+- Chosen: the Rust crate lives at the repo root and `just build` / `just run` / `just test` are Rust. The Go module first moved to `archive/go/`.
 - Rejected: keeping Rust under `rust/` with `rs-` prefixed recipes; Rust is now the primary implementation, so the default names belong to it.
 - Chosen (later): delete `archive/go/`. The Rust crate is the sole implementation; the Go original remains in git history.
 - Rejected: keeping `archive/go/` as read-only reference; a second, unbuilt implementation rots and misleads readers about where the product lives.

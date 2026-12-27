@@ -22,13 +22,14 @@ use ratatui::Frame;
 use super::avatar::{
     self, Placement, Slot, AVATAR_COLS, AVATAR_ROWS, MINI_AVATAR_COLS, MINI_AVATAR_ROWS,
 };
+use super::icon::{self, ICON_COLS, ICON_ROWS};
 use super::text::{clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap};
 use super::{
     App, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_STATS, HINTS_TIMELINE,
     HIST_VISIBLE, SESSION_W, STACK_BELOW,
 };
 use crate::model::Agent;
-use crate::sessions::Record;
+use crate::transcript::Record;
 use crate::status::State;
 
 /// Colours a sender's name and bubble border take. A name keeps its colour
@@ -224,7 +225,7 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     let tl_h = timeline_height(app, height);
     let body_h = (height - 1 - err_h - tl_h).max(6); // the hints take one line
 
-    let placements = body(app, frame, 0, body_h);
+    let mut placements = body(app, frame, 0, body_h);
     // Bottom row: the STATS pane on the left, the borderless timeline
     // filling the rest. On narrow terminals the stats pane gives way.
     // Wide: the stats pane is as wide as the agents pane. Narrow: a quarter
@@ -239,7 +240,7 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     if stats_w > 0 {
         stats_pane(app, frame, 0, body_h, stats_w, tl_h);
     }
-    timeline_pane(app, frame, stats_w, body_h, width - stats_w, tl_h);
+    placements.extend(timeline_pane(app, frame, stats_w, body_h, width - stats_w, tl_h));
     if let Some(err) = &app.err {
         draw_line(
             frame,
@@ -509,12 +510,17 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
             tree_root: bool,
         },
         /// One subagent row under its agent's card; `depth` indents it.
+        /// `last` marks the last visible sibling, `ancestors_last[l]` the
+        /// same for the ancestor at level `l` — together they draw the
+        /// tree rule and branch stub like the worktree groups.
         Sub {
             agent: usize,
             name: String,
             state: State,
             model: String,
             depth: usize,
+            last: bool,
+            ancestors_last: Vec<bool>,
         },
     }
     impl Item {
@@ -526,25 +532,45 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
         }
     }
     /// Appends an agent's subagents (flattened) after its card, so windowed
-    /// whole items below keep them under their card.
+    /// whole items below keep them under their card. `ancestors_last`
+    /// tracks, per depth level, whether the ancestor sub there was the
+    /// last of its visible siblings; a hidden sub still contributes its
+    /// level (its children keep their indent), continuing the rule when
+    /// a visible sibling follows it.
     fn push_subs(
         seq: &mut Vec<Item>,
         agent: usize,
         subs: &[crate::model::Sub],
         depth: usize,
         show_inactive: bool,
+        ancestors_last: &mut Vec<bool>,
     ) {
-        for s in subs {
-            if visible_sub(s, show_inactive) {
-            seq.push(Item::Sub {
-                agent,
-                name: s.name.clone(),
-                state: s.state,
-                model: s.model.clone(),
-                depth,
-            });
+        let visible_total = subs.iter().filter(|s| visible_sub(s, show_inactive)).count();
+        let mut seen_visible = 0usize;
+        for (idx, s) in subs.iter().enumerate() {
+            let vis = visible_sub(s, show_inactive);
+            let last = if vis {
+                seen_visible += 1;
+                seen_visible == visible_total
+            } else {
+                !subs[idx + 1..]
+                    .iter()
+                    .any(|s| visible_sub(s, show_inactive))
+            };
+            if vis {
+                seq.push(Item::Sub {
+                    agent,
+                    name: s.name.clone(),
+                    state: s.state,
+                    model: s.model.clone(),
+                    depth,
+                    last,
+                    ancestors_last: ancestors_last.clone(),
+                });
             }
-            push_subs(seq, agent, &s.subs, depth + 1, show_inactive);
+            ancestors_last.push(last);
+            push_subs(seq, agent, &s.subs, depth + 1, show_inactive, ancestors_last);
+            ancestors_last.pop();
         }
     }
     // Group by parent directory when at least two agents share a parent at
@@ -609,7 +635,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: false,
                     tree_root: true,
                 });
-                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive, &mut Vec::new());
                 for (k, &kid) in kids.iter().enumerate() {
                     seq.push(Item::Card {
                         idx: kid,
@@ -617,7 +643,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                         last_in_group: k + 1 == kids.len(),
                         tree_root: false,
                     });
-                    push_subs(&mut seq, kid, &app.agents[kid].subs, 0, app.show_inactive);
+                    push_subs(&mut seq, kid, &app.agents[kid].subs, 0, app.show_inactive, &mut Vec::new());
                 }
                 continue;
             }
@@ -636,7 +662,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: last_of[&p] == idx,
                     tree_root: false,
                 });
-                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive, &mut Vec::new());
             }
             None => {
                 seq.push(Item::Card {
@@ -645,7 +671,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: false,
                     tree_root: false,
                 });
-                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive);
+                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive, &mut Vec::new());
             }
         }
     }
@@ -714,12 +740,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 state,
                 model,
                 depth,
+                last,
+                ancestors_last,
             } => {
                 let _ = agent;
-                // Sub rows hang 2 columns past the card text start, under the
-                // parent avatar's right edge; the mini avatar (2x1) sits
-                // there, then the name. Badge and model land on the same
-                // absolute columns as the cards (badge ends at
+                // Sub rows hang past the parent avatar's right edge, clear
+                // of the worktree rule; the mini avatar (2x1) sits there,
+                // then the name. Badge and model land on the same absolute
+                // columns as the cards (badge ends at
                 // area.right()-MODEL_COL_W-1), so one invisible table spans
                 // cards and subs. Blue marks subagents.
                 let model = short_model(model);
@@ -734,7 +762,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 } else {
                     app.styles.fg(12)
                 };
-                let x0 = area.x as i32 + AVATAR_COLS as i32 + 1 + 2 * (*depth as i32);
+                let x0 = area.x as i32 + AVATAR_COLS as i32 + 3 + 2 * (*depth as i32);
                 let text_x = x0 + MINI_AVATAR_COLS as i32 + 1;
                 let avail = (area.x as i32 + area.width as i32 - text_x).max(0);
                 let right_w = (BADGE_COL_W + 1 + MODEL_COL_W)
@@ -788,6 +816,28 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                         cell.set_style(app.styles.dim());
                     }
                 }
+                // Subagent tree, like the worktree groups: a vertical rule
+                // per depth level at area.x+5+2*lvl (the mini avatar sits
+                // at +7+2*depth, just right of this row's stub), continuing
+                // while the ancestor at that level has siblings below.
+                let rule_at = |lvl: i32| area.x + 5 + 2 * lvl as u16;
+                for (lvl, anc_last) in ancestors_last.iter().enumerate() {
+                    if !anc_last {
+                        if let Some(cell) =
+                            frame.buffer_mut().cell_mut((rule_at(lvl as i32), y as u16))
+                        {
+                            cell.set_symbol("┃");
+                            cell.set_style(app.styles.dim());
+                        }
+                    }
+                }
+                let own_x = rule_at(*depth as i32);
+                for (x, sym) in [(own_x, if *last { "┗" } else { "┣" }), (own_x + 1, "━")] {
+                    if let Some(cell) = frame.buffer_mut().cell_mut((x, y as u16)) {
+                        cell.set_symbol(sym);
+                        cell.set_style(app.styles.dim());
+                    }
+                }
             }
             Item::Card {
                 idx,
@@ -809,7 +859,9 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 );
                 if card.width > 0 {
                     let w = card.width as i32;
-                    let pad = " ".repeat(AVATAR_COLS as usize + 1);
+                    // Avatar, gap, vendor icon, gap: the name starts after
+                    // all three (the icon picture sits in its 2 cells).
+                    let pad = " ".repeat(AVATAR_COLS as usize + ICON_COLS as usize + 2);
                     // Fixed right-hand columns for every card: badge right-
                     // aligned in its column, model left-aligned after it, so
                     // the invisible table lines up across cards regardless of
@@ -855,6 +907,22 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     };
                     imgs.extend(avatar::place_in(
                         &[slot],
+                        card.x as i32,
+                        card.y as i32,
+                        card.width as i32,
+                        card.height as i32,
+                        &app.pics,
+                    ));
+                    // Vendor icon before the name, on the name row.
+                    let icon_slot = Slot {
+                        name: icon::name(ag.kind),
+                        x: AVATAR_COLS + 1,
+                        y: 0,
+                        cols: ICON_COLS,
+                        rows: ICON_ROWS,
+                    };
+                    imgs.extend(avatar::place_in(
+                        &[icon_slot],
                         card.x as i32,
                         card.y as i32,
                         card.width as i32,
@@ -1156,10 +1224,11 @@ fn stats_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
 
 /// Draws the borderless timeline at (x, y), w x h: a time axis and one
 /// pill lane per agent. The TIMELINE label sits in the axis gutter.
-fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
+/// Returns the vendor-icon placements before the lane labels.
+fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Placement> {
     let area = rect(x, y, w, h).intersection(frame.area());
     if area.is_empty() {
-        return;
+        return Vec::new();
     }
     let inner = area.inner(Margin::new(TL_PAD_X, TL_PAD_Y));
     let plot_w = (inner.width as i32 - TL_GUTTER).max(0);
@@ -1207,7 +1276,8 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
     // Rows left under the spacer: each lane is two rows (pill, model name),
     // and the last row is the legend.
     let lane_room = ((inner.height as i32 - 3).max(0) / 2) as usize;
-    let (lanes, lane_start, lane_visible) = timeline_lanes(app, plot_w, range, lane_room);
+    let (lanes, lane_start, lane_visible, lane_kinds) =
+        timeline_lanes(app, plot_w, range, lane_room);
     for line in lanes {
         rows.push(line);
     }
@@ -1219,6 +1289,27 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         app.styles.dim(),
     )));
     frame.render_widget(Paragraph::new(rows), inner);
+    // Vendor icons before the lane labels: lane k's pill row is under the
+    // axis row and spacer, two rows per lane.
+    let slots: Vec<Slot> = lane_kinds
+        .iter()
+        .enumerate()
+        .map(|(k, kind)| Slot {
+            name: icon::name(*kind),
+            x: 0,
+            y: 2 + 2 * k as i32,
+            cols: ICON_COLS,
+            rows: ICON_ROWS,
+        })
+        .collect();
+    let placements = avatar::place_in(
+        &slots,
+        inner.x as i32,
+        inner.y as i32,
+        inner.width as i32,
+        inner.height as i32,
+        &app.pics,
+    );
     vscroll(
         app,
         frame,
@@ -1230,6 +1321,7 @@ fn timeline_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
         lane_visible,
         lane_start,
     );
+    placements
 }
 
 /// One thin pill per visible agent, windowed around the selection: the
@@ -1244,7 +1336,7 @@ fn timeline_lanes(
     plot_w: i32,
     range: Option<(SystemTime, SystemTime)>,
     lane_room: usize,
-) -> (Vec<Line<'static>>, usize, usize) {
+) -> (Vec<Line<'static>>, usize, usize, Vec<crate::source::Kind>) {
     let shown: Vec<(usize, &Agent)> = timeline_agents(app).collect();
     let visible = (TL_MAX_LANES as usize).min(shown.len()).min(lane_room);
     if shown.is_empty() || plot_w <= 0 {
@@ -1255,6 +1347,7 @@ fn timeline_lanes(
             ))],
             0,
             0,
+            Vec::new(),
         );
     }
     // Window around the selection; an unshown selection keeps the top.
@@ -1266,10 +1359,18 @@ fn timeline_lanes(
     };
     let end = (start + visible).min(shown.len());
     let mut rows = Vec::new();
+    let mut lane_kinds = Vec::new();
     for &(i, ag) in &shown[start..end] {
+        lane_kinds.push(ag.kind);
         let dir = ag.dir();
-        let label = clip(dir, TL_GUTTER - 1);
-        let label = format!("{label:<width$}", width = TL_GUTTER as usize);
+        // Gutter layout: vendor icon (2 cells) + gap, then the dir label.
+        let label_w = TL_GUTTER - ICON_COLS - 1;
+        let label = clip(dir, label_w - 1);
+        let label = format!(
+            "{}{label:<width$}",
+            " ".repeat((ICON_COLS + 1) as usize),
+            width = label_w as usize
+        );
         let label_style = if i == app.sel {
             app.styles.bold()
         } else {
@@ -1368,7 +1469,7 @@ fn timeline_lanes(
             under,
         ));
     }
-    (rows, start, visible)
+    (rows, start, visible, lane_kinds)
 }
 
 /// Groups styled cells into spans behind a label span.

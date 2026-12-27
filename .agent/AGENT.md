@@ -8,7 +8,7 @@ Read-only Rust terminal UI (ratatui, crossterm) showing agent team state.
 
 **Workflow**
 
-- Before completing: `just build` (`cargo build --release`) and `just check` (`cargo test`).
+- Before completing: `just build` (`cargo build --release`) and `just test` (`cargo test`).
 - Snapshot check without the TUI: `just run -print` (or `cargo run -- -print`).
 
 **Rules**

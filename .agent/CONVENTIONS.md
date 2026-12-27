@@ -18,5 +18,5 @@
 
 ## Checks
 
-- Rust: `just build`, `just run` (extra args pass through, e.g. `just run -print`), `just check` at the repo root; equivalent to `cargo build --release`, `cargo run -- -print`, `cargo test`. The binary is `target/release/go-teams`.
+- Rust: `just build`, `just run` (extra args pass through, e.g. `just run -print`), `just test` at the repo root; equivalent to `cargo build --release`, `cargo run -- -print`, `cargo test`. The binary is `target/release/go-teams`.
 - No other scripts, Makefile or lint config exist. Do not invent them.

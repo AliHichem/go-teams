@@ -6,6 +6,31 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-27
+
+### Added
+
+- Claude Code as a second agent source, bound to processes by newest
+  transcript in the worktree's slug directory under `~/.claude/projects/`.
+- Vendor icons before agent names and in timeline lanes (omp, Claude,
+  Codex, Cursor marks rasterized from SVG paths).
+- README with usage, flags, keys, data sources, and troubleshooting,
+  plus a board screenshot asset.
+
+### Changed
+
+- Source seam: discovery, transcript reading, earlier sessions, and
+  subagent walks move behind one `Source` trait
+  (`scan` / `reader` / `earlier` / `subagents`) with normalized
+  transcript types, so additional agents are one module each.
+- `just check` renamed to `just test`.
+- README gains the standard "vibe-coded project" note.
+
+### Removed
+
+- Legacy Go implementation (archived at `0.3.0`, now deleted). Rust is
+  the only implementation.
+
 ## [0.6.0] - 2026-12-27
 
 ### Added

@@ -2,19 +2,13 @@
 
 > ⚠️ **Vibe-coded project.** Written in a flow state with AI assistance. Not recommended for people who are sensitive to AI-generated code, or who expect every line to have been hand-typed by a human at 2 a.m.
 
-Read-only terminal UI showing every running omp session on the machine, its conversation, subagents, and state — in one live board. Start a session anywhere, and it appears here within half a second; close it, and it disappears.
+Read-only terminal UI showing every running omp session and Claude Code session on the machine, its conversation, subagents, and state — in one live board. Start a session anywhere, and it appears here within half a second; close it, and it disappears.
 
-`go-teams` never writes to omp's state, transcripts, or the process table. It only reads them.
+`go-teams` never writes to omp's or Claude's state, transcripts, or the process table. It only reads them.
 
-```
-9 running omp sessions
+![go-teams board: agent cards with vendor icons and a subagent tree (left), earlier sessions and the selected conversation (right), stats and timeline lanes below](assets/screenshot-board.webp)
 
-waiting  my-project        pid 11782  /home/you/my-project
-  key 01a2b083-2656-7125-a9ba-d18b7ee8a612
-  transcript /home/you/.omp/agent/sessions/--home-you-my-project--/…_01a2b083-….jsonl
-  2026-12-27T03:27:10Z toolResult     …
-  2026-12-27T03:27:12Z assistant      …
-```
+*The board: agent cards with vendor icons (omp/Claude) and subagents as a tree, the selected session's conversation, and stats + timeline below. Avatars and icons render as images on Kitty/Ghostty, as half-blocks elsewhere.*
 
 ## What you see
 
@@ -41,7 +35,7 @@ Sessions appear and exit, and new transcript messages arrive, without a restart 
 
 - Linux (sessions are found by scanning `/proc`)
 - A Rust toolchain to build (edition 2021); [`just`](https://github.com/casey/just) is optional — every recipe has a plain `cargo` equivalent below
-- omp sessions running on this machine, with transcripts under `~/.omp/agent/sessions/`
+- omp sessions running on this machine, with transcripts under `~/.omp/agent/sessions/`; Claude Code sessions, with transcripts under `~/.claude/projects/` (bound to processes by newest file in the worktree's slug directory — see `.agent/context/SOURCES.md`)
 
 ## Build and run
 
@@ -105,20 +99,22 @@ All of this is read-only against both `/proc` and `~/.omp/agent/`.
 ## Development
 
 ```sh
-just check          # cargo test
+just test           # cargo test (unit + integration)
 just build          # cargo build --release
 just run -print     # snapshot without the TUI
 ```
 
-Tests live in `#[cfg(test)]` modules beside the code (`tail`, `status`, `discover`, `text`, `kitty`, `tui`). Design notes and conventions for contributors are under `.agent/` (`ARCHITECTURE.md`, `CONVENTIONS.md`, `ROUTING.md`, `context/`).
+Tests live in `#[cfg(test)]` modules beside the code (`tail`, `status`, `sources/{omp,claude}`, `text`, `kitty`, `tui`), plus integration tests in `tests/feed.rs`. Design notes and conventions for contributors are under `.agent/` (`ARCHITECTURE.md`, `CONVENTIONS.md`, `ROUTING.md`, `context/`).
 
 Layout:
 
 ```
-src/main.rs        flags, -print snapshot, TUI entry
-src/discover.rs    /proc scan, terminal map, --restore fallback
-src/feed.rs        500 ms polling, transcript + subagent walks
-src/sessions.rs    transcript JSONL reader, earlier sessions
+src/main.rs        flags, -print snapshot, TUI entry, source registration
+src/source.rs      Kind + Source trait (scan, reader, earlier, subagents)
+src/sources/omp.rs omp: /proc scan, terminal map, JSONL parser, earlier sessions
+src/sources/claude.rs claude: /proc scan, slug-dir binding, JSONL parser, earlier sessions
+src/transcript.rs  normalized transcript types + tailing Reader
+src/feed.rs        500 ms polling over sources, transcript + subagent walks
 src/model.rs       fold sessions into agents/subagent trees
 src/status.rs      working / waiting / idle / done
 src/checkout.rs    git checkout of a cwd (read from .git)
@@ -127,6 +123,6 @@ src/tui/           ratatui board: mod (state/keys), view, text, avatar, kitty
 
 ## Troubleshooting
 
-- **`0 running omp sessions`** — no omp process was found under `/proc`, or no transcript could be resolved for it. Check that omp is running on this machine and that `HOME` points at the profile that owns `~/.omp/agent/` (`go-teams` reads `$HOME/.omp/agent`).
+- **`0 running sessions`** — no omp or Claude process was found under `/proc`, or no transcript could be resolved for it. Check that omp/Claude is running on this machine and that `HOME` points at the profile that owns `~/.omp/agent/` and `~/.claude/` (`go-teams` reads `$HOME/.omp/agent` and `$CLAUDE_CONFIG_DIR` or `$HOME/.claude`).
 - **Avatars look wrong / missing** — your terminal likely lacks Kitty graphics; `go-teams` falls back to half-blocks automatically. On kitty/Ghostty it should use images; set `GO_TEAMS_IMAGES=kitty` only as a last resort.
 - **No colours** — `NO_COLOR` is set or `TERM=dumb`; unset either to restore styling.

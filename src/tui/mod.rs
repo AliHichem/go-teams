@@ -1,4 +1,4 @@
-//! Shows the running omp sessions: a top bar, then three panes (the
+//! Shows the running agent sessions: a top bar, then three panes (the
 //! selectable agents list, each session a card (the selected one has a green
 //! title); the selected session's conversation as chat;
 //! and the selected session's details), with a full-width timeline of
@@ -9,13 +9,14 @@
 //! transcript messages appear, without a restart.
 
 mod avatar;
+mod icon;
 mod kitty;
 mod text;
 mod view;
 
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -24,7 +25,7 @@ use ratatui::Frame;
 
 use crate::feed::Feed;
 use crate::model::{self, Agent};
-use crate::sessions::{self, Earlier, Record, Session};
+use crate::transcript::{Earlier, Record, Session};
 use avatar::{Avatar, Placement};
 
 /// Time between feed polls.
@@ -150,9 +151,9 @@ impl Styles {
 }
 
 /// Shows the feed until the user quits. The board is the starting view.
-pub fn run(feed: Feed, sessions_root: PathBuf) -> io::Result<()> {
+pub fn run(feed: Feed) -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
-    let mut app = App::new(feed, sessions_root);
+    let mut app = App::new(feed);
     if !app.kitty {
         // Raw mode is on, so the terminal's reply is neither echoed nor line
         // buffered. Without Kitty the pictures fall back to half blocks.
@@ -247,8 +248,6 @@ pub struct App {
     chat_back: usize,
     /// Session detail rows scrolled past the top.
     sess_back: usize,
-    /// Root of omp's transcripts, ~/.omp/agent/sessions.
-    sessions_root: PathBuf,
     /// Earlier transcripts of the selected agent's worktree, newest first.
     earlier: Vec<Earlier>,
     /// Index in `earlier` of the first row the history list shows.
@@ -274,10 +273,10 @@ pub struct App {
 }
 
 impl App {
-    /// A board view over `feed`, listing earlier sessions from
-    /// `sessions_root`. Pictures are generated on demand in
+    /// A board view over `feed`, listing earlier sessions through the
+    /// selected agent's source. Pictures are generated on demand in
     /// [`Self::draw`] and cached in `pics`.
-    pub fn new(feed: Feed, sessions_root: PathBuf) -> App {
+    pub fn new(feed: Feed) -> App {
         App {
             feed,
             agents: Vec::new(),
@@ -287,7 +286,6 @@ impl App {
             focus: Focus::Agents,
             chat_back: 0,
             sess_back: 0,
-            sessions_root,
             earlier: Vec::new(),
             hist_back: 0,
             hist_sel: None,
@@ -329,7 +327,7 @@ impl App {
             }
         }
         self.earlier = match self.agents.get(self.sel) {
-            Some(ag) => sessions::earlier(&self.sessions_root, &ag.cwd, &ag.session.path),
+            Some(ag) => self.feed.earlier(ag.kind, &ag.cwd, &ag.session.path),
             None => Vec::new(),
         };
         if self.sel_index().is_none() {
@@ -424,10 +422,14 @@ impl App {
 
     /// Reads the labels of the rows the history list shows, once per path.
     fn ensure_labels(&mut self) {
+        // Earlier entries belong to the selected agent's source.
+        let Some(kind) = self.agents.get(self.sel).map(|a| a.kind) else {
+            return;
+        };
         let end = (self.hist_back + HIST_VISIBLE).min(self.earlier.len());
         for e in &self.earlier[self.hist_back.min(end)..end] {
             if !self.labels.contains_key(&e.path) {
-                let label = sessions::label(Path::new(&e.path));
+                let label = self.feed.label(kind, Path::new(&e.path));
                 self.labels.insert(e.path.clone(), label);
             }
         }
@@ -522,15 +524,16 @@ impl App {
         if path == self.hist_sel {
             return;
         }
-        self.viewed = match &path {
-            Some(p) => match sessions::load(Path::new(p)) {
+        let kind = self.agents.get(self.sel).map(|a| a.kind);
+        self.viewed = match (&path, kind) {
+            (Some(p), Some(kind)) => match self.feed.load(kind, Path::new(p)) {
                 Ok(s) => Some(s),
                 Err(e) => {
                     self.err = Some(format!("{p}: {e}"));
                     None
                 }
             },
-            None => None,
+            _ => None,
         };
         self.hist_sel = path;
         self.chat_back = 0;
@@ -567,6 +570,17 @@ impl App {
             if !self.pics.iter().any(|p| p.name == dir) {
                 let id = (self.id_base << 24) | (self.pics.len() as u32 + 1);
                 self.pics.push(avatar::generate(&dir, id));
+            }
+        }
+        // Vendor icons before agent names, one picture per kind present.
+        let mut kinds: Vec<crate::source::Kind> =
+            self.agents.iter().map(|a| a.kind).collect();
+        kinds.dedup();
+        for kind in kinds {
+            let name = icon::name(kind);
+            if !self.pics.iter().any(|p| p.name == name) {
+                let id = (self.id_base << 24) | (self.pics.len() as u32 + 1);
+                self.pics.push(icon::generate(kind, id));
             }
         }
     }
@@ -651,14 +665,20 @@ fn clamp(i: isize, n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::{Record, Session};
+    use crate::transcript::{Record, Session};
     use crate::status::State;
     use chrono::{TimeZone, Utc};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
+    /// A feed over an empty omp source: live scan finds nothing in tests.
+    fn test_feed() -> Feed {
+        Feed::new(vec![Box::new(crate::sources::Omp::new("/proc", "", ""))])
+    }
+
     fn agent(name: &str, key: &str, pid: u32, cwd: &str, state: State) -> Agent {
         Agent {
+            kind: crate::source::Kind::Omp,
             key: key.into(),
             pid,
             cwd: cwd.into(),
@@ -673,7 +693,7 @@ mod tests {
 
     /// A board of three sessions, one per worktree dir that has an avatar.
     fn board_app() -> App {
-        let mut app = App::new(Feed::new("/proc", ""), PathBuf::new());
+        let mut app = App::new(test_feed());
         app.agents = vec![
             agent("Review mveek", "s1", 1, "/app/x/mveek", State::Working),
             agent("Review jon", "s2", 2, "/app/x/jon", State::Waiting),
@@ -737,6 +757,88 @@ mod tests {
     }
 
     #[test]
+    fn timeline_lanes_get_vendor_icons_too() {
+        let mut app = board_app();
+        let t = Utc.with_ymd_and_hms(2026, 12, 24, 0, 1, 0).unwrap().fixed_offset();
+        for ag in &mut app.agents {
+            ag.session.records = std::rc::Rc::new(vec![Record {
+                time: Some(t),
+                role: "user".into(),
+                text: "hi".into(),
+            }]);
+            ag.session.modified = Some(SystemTime::now());
+        }
+        let _ = render_buffer(&mut app, 160, 40);
+        // Three card icons (top) + three lane icons (bottom timeline).
+        let icons: Vec<_> = app
+            .placements
+            .iter()
+            .filter(|p| p.name == "icon:omp")
+            .collect();
+        assert_eq!(icons.len(), 6);
+        let lane_icons: Vec<_> = icons.iter().filter(|p| p.row > 20).collect();
+        assert_eq!(lane_icons.len(), 3);
+        // Lane icons sit in the timeline gutter, left of the plot.
+        assert!(lane_icons.iter().all(|p| p.cols == 2 && p.rows == 1));
+    }
+
+    #[test]
+    fn subagents_render_as_a_tree() {
+        use crate::model::Sub;
+        let sub = |name: &str, subs: Vec<Sub>| Sub {
+            name: name.into(),
+            state: State::Working,
+            model: String::new(),
+            subs,
+            session: Session::default(),
+        };
+        let mut app = board_app();
+        app.agents[0].subs = vec![
+            sub("AlphaSub", vec![sub("AlphaChild", Vec::new())]),
+            sub("BetaSub", Vec::new()),
+        ];
+        let lines = render(&mut app, 200, 40);
+        let line = |name: &str| {
+            let i = card_line_of(&lines, name).unwrap_or_else(|| panic!("{name} row: {lines:?}"));
+            &lines[i]
+        };
+        let line_a = line("AlphaSub").clone();
+        let line_child = line("AlphaChild").clone();
+        let line_b = line("BetaSub").clone();
+        // Non-last siblings branch with ┣, the last with ┗; the child's row
+        // keeps the level-0 rule running past AlphaSub.
+        assert!(line_a.contains('┣'), "{line_a}");
+        assert!(line_b.contains('┗'), "{line_b}");
+        assert!(line_child.contains('┃'), "{line_child}");
+        assert!(line_child.contains('┗'), "{line_child}");
+        // The branch stub leads into the mini avatar, before the name.
+        assert!(line_a.find('┣').unwrap() < line_a.find("AlphaSub").unwrap());
+    }
+
+    #[test]
+    fn vendor_icon_sits_before_the_name() {
+        let mut app = board_app();
+        app.agents[0].kind = crate::source::Kind::Claude;
+        let _ = render_buffer(&mut app, 120, 40);
+        let icon = app
+            .placements
+            .iter()
+            .find(|p| p.name == "icon:claude")
+            .expect("claude icon placed");
+        assert_eq!((icon.cols, icon.rows), (2, 1));
+        // Immediately right of the first card's avatar, on its name row.
+        let avatar = app
+            .placements
+            .iter()
+            .find(|p| p.name == app.agents[0].dir())
+            .expect("avatar placed");
+        assert_eq!(icon.row, avatar.row);
+        assert_eq!(icon.col, avatar.col + 5);
+        // The omp icon is placed for the remaining cards.
+        assert!(app.placements.iter().any(|p| p.name == "icon:omp"));
+    }
+
+    #[test]
     fn agent_avatars_sit_on_their_cards() {
         let mut app = board_app();
         let lines = render(&mut app, 200, 40);
@@ -776,7 +878,7 @@ mod tests {
             });
             ag
         };
-        let mut app = App::new(Feed::new("/proc", ""), PathBuf::new());
+        let mut app = App::new(test_feed());
         app.agents = vec![
             in_checkout(
                 agent("Review jon", "s1", 1, "/app/w/ai/jon", State::Waiting),
