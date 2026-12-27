@@ -10,7 +10,7 @@ Goal: the TUI shows every running omp session instead of tasks derived from the 
 ## Steps
 1. Done: `discover::scan` runs on each feed poll; `feed::live()` returns each process with its transcript read via `sessions::Reader`. Sessions appearing or exiting show without a restart (`TestLiveSessionsAppearAndExitBetweenPolls`). Replace the scan with the peers registry when omp exposes it.
 2. Done: `model::fold` replaces `model::Build`. Transcripts attach through the `--restore` path, not `sessionFile`, because the scan has no `sessionFile`.
-3. Done: `internal/worklog` (Go archive), `model.Task`, `Roster`, `DirOf`, `Newest`, `pick` and their tests removed.
+3. Done: `worklog` (Go archive), `model.Task`, `Roster`, `DirOf`, `Newest`, `pick` and their tests removed.
 4. Done: `-worklog` flag and `WORKLOG_FILE` removed; `-print` lists sessions.
 5. Done: board lanes from state (later removed in favour of a flat agent list); task pane replaced by session details.
 6. Done: `.agent/ARCHITECTURE.md`, `.agent/ROUTING.md` and the avatars README updated.
@@ -18,4 +18,3 @@ Goal: the TUI shows every running omp session instead of tasks derived from the 
 ## Done when
 - `just check` (`cargo test`) and `just build` pass.
 - `just run -print` lists the sessions found by the process scan.
-- The archived Go module in `archive/go/` still builds and passes `go test ./...` if it is kept in sync.

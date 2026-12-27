@@ -1,4 +1,0 @@
-{"type":"session","version":3,"id":"fx","timestamp":"2026-12-23T09:59:00Z","cwd":"/app/ai-playground/lili"}
-{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-23T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"run it"}]}}
-{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-23T10:00:10Z","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"thinking","thinking":"check"},{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"true"}}]}}
-{"type":"message","id":"r1","parentId":"a1","timestamp":"2026-12-23T10:00:15Z","message":{"role":"toolResult","toolCallId":"t1","content":[{"type":"text","text":"ok"}]}}

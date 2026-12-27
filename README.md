@@ -121,12 +121,7 @@ src/model.rs       fold sessions into agents/subagent trees
 src/status.rs      working / waiting / idle / done
 src/checkout.rs    git checkout of a cwd (read from .git)
 src/tui/           ratatui board: mod (state/keys), view, text, avatar, kitty
-archive/go/        original Go implementation, kept for reference (not built)
 ```
-
-## Note on the Go archive
-
-The original Go implementation (Bubble Tea v2) lives under `archive/go/` for reference only. It is not part of the default build; the Rust crate at the repo root is the product. To check the archive alone: `cd archive/go && go vet ./... && go test ./...`.
 
 ## Troubleshooting
 
