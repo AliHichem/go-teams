@@ -1,5 +1,7 @@
 # go-teams
 
+> ⚠️ **Vibe-coded project.** Written in a flow state with AI assistance. Not recommended for people who are sensitive to AI-generated code, or who expect every line to have been hand-typed by a human at 2 a.m.
+
 Read-only terminal UI showing every running omp session on the machine, its conversation, subagents, and state — in one live board. Start a session anywhere, and it appears here within half a second; close it, and it disappears.
 
 `go-teams` never writes to omp's state, transcripts, or the process table. It only reads them.
