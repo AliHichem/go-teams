@@ -12,19 +12,29 @@ use go_teams::feed::Feed;
 use go_teams::model::{self, Agent};
 use go_teams::sources::{Claude, Codex, Cursor, Gemini, Omp, OpenCode};
 
-const USAGE: &str = "usage: go-teams [-print] [-tail N]";
+const USAGE: &str = "usage: go-teams [-print] [-tail N] [--version]";
 
 struct Opts {
     print: bool,
     tail: usize,
+    version: bool,
 }
 
 fn parse_args() -> Result<Opts, String> {
-    let mut o = Opts { print: false, tail: 5 };
-    let mut args = std::env::args().skip(1);
+    parse(std::env::args().skip(1))
+}
+
+fn parse(args: impl Iterator<Item = String>) -> Result<Opts, String> {
+    let mut o = Opts {
+        print: false,
+        tail: 5,
+        version: false,
+    };
+    let mut args = args;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-print" | "--print" => o.print = true,
+            "-version" | "--version" => o.version = true,
             "-tail" | "--tail" => {
                 let v = args.next().ok_or("flag needs an argument: -tail")?;
                 o.tail = v.parse().map_err(|_| format!("invalid -tail value {v:?}"))?;
@@ -47,6 +57,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if opts.version {
+        println!("go-teams {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     if !opts.print {
         return match go_teams::tui::run(new_feed()) {
             Ok(()) => ExitCode::SUCCESS,
@@ -227,6 +241,30 @@ fn rfc3339(t: Option<DateTime<FixedOffset>>) -> String {
             t.format("%Y-%m-%dT%H:%M:%SZ").to_string()
         }
         Some(t) => t.format("%Y-%m-%dT%H:%M:%S%:z").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_strs(args: &[&str]) -> Result<Opts, String> {
+        parse(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn version_flag_parses_both_spellings() {
+        for flag in ["-version", "--version"] {
+            let o = parse_strs(&[flag]).unwrap();
+            assert!(o.version && !o.print);
+        }
+        let o = parse_strs(&["-print", "-tail=2"]).unwrap();
+        assert!(o.print && !o.version && o.tail == 2);
+    }
+
+    #[test]
+    fn unknown_flag_still_errors() {
+        assert!(parse_strs(&["-bogus"]).is_err());
     }
 }
 

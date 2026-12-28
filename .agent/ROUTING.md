@@ -3,7 +3,7 @@
 ARCHITECTURE | .agent/ARCHITECTURE.md (modules, data flow)
 CONVENTIONS | .agent/CONVENTIONS.md (style, checks)
 ENTRY | src/main.rs (flags, -print snapshot, launch tui::run)
-BUILD | justfile (build, run, check, rebase, integrate -> target/release/go-teams) ; scripts/git/integrate-worktrees.sh (worktree merge + rebase)
+BUILD | justfile (build, run, test, install, uninstall, dist -> target/release/go-teams, dist/*.tar.gz) ; install.sh (end-user install/uninstall to $PREFIX/bin, default ~/.local/bin) ; scripts/git/integrate-worktrees.sh (worktree merge + rebase)
 SKILLS | .agent/skills/ (discovered via .omp/skills symlink) ; integrate/SKILL.md (master-only worktree integration)
 DISCOVERY | src/sources/omp.rs (process scan, terminal map, --restore argv fallback) ; polling in src/feed.rs
 SOURCE SEAM | src/source.rs (Kind, Source trait: scan/reader/earlier/subagents) ; normalized types in src/transcript.rs ; one impl per agent under src/sources/

@@ -37,6 +37,15 @@ Sessions appear and exit, and new transcript messages arrive, without a restart 
 - A Rust toolchain to build (edition 2021); [`just`](https://github.com/casey/just) is optional — every recipe has a plain `cargo` equivalent below
 - omp sessions running on this machine, with transcripts under `~/.omp/agent/sessions/`; Claude Code sessions, with transcripts under `~/.claude/projects/` (bound to processes by newest file in the worktree's slug directory); Gemini CLI sessions, with chats under `~/.gemini/tmp/` (bound by newest file in the project's chat directory); Codex sessions, with rollout transcripts under `$CODEX_HOME/sessions/` (default `~/.codex/sessions/`, bound to processes by newest rollout whose recorded cwd matches); Cursor Agent CLI (`agent`) sessions, with transcript mirrors under `~/.muse/projects/` (bound by newest file in the worktree's slug directory); OpenCode sessions from `~/.local/share/opencode/opencode.db` (claimed by `opencode` processes by directory, else by recent update — see `.agent/context/SOURCES.md`; Cursor IDE chats are not shown)
 
+## Install
+
+```sh
+./install.sh install     # build with cargo, install to ~/.local/bin/go-teams
+./install.sh uninstall   # remove it
+```
+
+`install.sh` (modelled on `contrib/psmem`'s) needs `cargo` and a C compiler (`cc`, or `$CC`) — the bundled SQLite build needs one — checks for both before building, and installs nothing with root. Run it bare on a terminal for an arrow-key menu (numbered prompt on terminals without arrow-key support); the header and menu notes say whether `go-teams` is already installed, at which version, and whether the build tools are present. Override the destination with `PREFIX=/some/dir ./install.sh install`; if `$PREFIX/bin` is not on your `PATH`, the script says so. `just install` / `just uninstall` wrap the same script. To hand someone a ready-made binary instead of a checkout, `just dist` packs `target/release/go-teams` and this README into `dist/go-teams-<version>-<target>.tar.gz` (plus a `.sha256`); the binary is dynamically linked against the build machine's glibc, so unpack it on a similar Linux.
+
 ## Build and run
 
 ```sh
@@ -55,13 +64,14 @@ go-teams -print -tail 2
 ### Flags
 
 ```
-usage: go-teams [-print] [-tail N]
+usage: go-teams [-print] [-tail N] [--version]
 ```
 
 | Flag | Effect |
 |---|---|
 | `-print`, `--print` | Print a one-shot text snapshot and exit (no TUI) |
 | `-tail N`, `--tail N`, `-tail=N` | Records per agent in `-print` mode (default `5`) |
+| `-version`, `--version` | Print `go-teams <version>` and exit |
 
 Unknown flags exit with status 2; runtime failures exit 1.
 
