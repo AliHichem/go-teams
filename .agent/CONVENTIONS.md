@@ -20,3 +20,4 @@
 
 - Rust: `just build`, `just run` (extra args pass through, e.g. `just run -print`), `just test` at the repo root; equivalent to `cargo build --release`, `cargo run -- -print`, `cargo test`. The binary is `target/release/go-teams`.
 - No other scripts, Makefile or lint config exist. Do not invent them.
+- Release: bump `[package].version` in `Cargo.toml` (the single version source: `--version`, `install.sh`, and `just dist` all read it), add a dated `CHANGELOG.md` entry in the same change, tag `v<version>` at the release commit, and rebuild so `Cargo.lock` follows. Pre-1.0: minor bump for features, patch for fixes. The per-era changelog/version states injected into history up to `0.8.1` are the record — future releases add their entry normally, no further rewrite.

@@ -6,6 +6,31 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-28
+
+First stable, packaged release: the point at which go-teams is declared
+ready for end users. Install it from a checkout with `./install.sh`, or
+take the ready-made binary from `just dist`.
+
+### Added
+
+- End-user installer modelled on `contrib/psmem`'s: `install.sh` with an
+  arrow-key menu (numbered fallback on terminals without arrow-key
+  support), `install` / `uninstall` into `~/.local/bin` (`PREFIX`
+  overrides), build-tool preflight (`cargo` and a C compiler for the
+  bundled SQLite build), and a header that reports the installed version
+  versus the checkout. `just install` / `just uninstall` wrap it.
+- `just dist` packaging: `target/release/go-teams`, `README.md`, and this
+  changelog packed into `dist/go-teams-<version>-<target>.tar.gz` with a
+  `.sha256`, for handing someone a binary instead of a checkout.
+- `-version` / `--version` prints `go-teams <version>` and exits.
+
+### Changed
+
+- The multi-version changelog is now injected into the git history itself:
+  every release boundary carries the changelog state and `Cargo.toml`
+  version of its era (see the `v0.1.0`–`v0.8.1` tags).
+
 ## [0.8.1] - 2026-12-28
 
 ### Fixed

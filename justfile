@@ -22,7 +22,7 @@ install:
 uninstall:
     @./install.sh uninstall
 
-# Pack the release binary (+ README) into dist/go-teams-<version>-<target>.tar.gz with a .sha256
+# Pack the release binary (+ README + CHANGELOG) into dist/go-teams-<version>-<target>.tar.gz with a .sha256
 dist: build
     #!/usr/bin/env bash
     set -euo pipefail
@@ -31,7 +31,7 @@ dist: build
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
     mkdir -p dist "$stage/go-teams-$version-$target"
-    cp target/release/go-teams README.md "$stage/go-teams-$version-$target/"
+    cp target/release/go-teams README.md CHANGELOG.md "$stage/go-teams-$version-$target/"
     tar -czf "dist/go-teams-$version-$target.tar.gz" -C "$stage" "go-teams-$version-$target"
     (cd dist && sha256sum "go-teams-$version-$target.tar.gz" > "go-teams-$version-$target.tar.gz.sha256")
     echo "dist/go-teams-$version-$target.tar.gz"

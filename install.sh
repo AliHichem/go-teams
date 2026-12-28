@@ -56,7 +56,7 @@ warn() {
 	printf '%s!%s %s\n' "$c_yellow" "$c_reset" "$*"
 }
 
-# Version of the installed binary ("v0.1.0"), or "unknown" when it predates
+# Version of the installed binary ("v1.0.0"), or "unknown" when it predates
 # --version; empty when nothing is installed.
 installed_version() {
 	[ -x "$bindir/$name" ] || return 0
