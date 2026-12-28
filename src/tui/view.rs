@@ -616,18 +616,25 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
     };
     let mut seq: Vec<Item> = Vec::new();
     let mut seen: std::collections::HashSet<String> = Default::default();
+    // Masters already carrying their worktrees below their card (several
+    // agents can run in one master checkout; App stores agents in pane
+    // order, so the first carries them and later ones must not repeat them).
+    let mut carried: std::collections::HashSet<String> = Default::default();
     for (idx, ag) in app.agents.iter().enumerate() {
         if under_master(ag) {
             continue;
         }
         if ag.is_master() {
-            let kids: Vec<usize> = app
-                .agents
-                .iter()
-                .enumerate()
-                .filter(|(_, o)| !o.is_master() && o.master() == ag.master())
-                .map(|(i, _)| i)
-                .collect();
+            let kids: Vec<usize> = if carried.insert(ag.master().unwrap_or_default().to_string()) {
+                app.agents
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| !o.is_master() && o.master() == ag.master())
+                    .map(|(i, _)| i)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             if !kids.is_empty() {
                 seq.push(Item::Card {
                     idx,

@@ -78,7 +78,8 @@ impl From<Discovered> for LiveSession {
 pub trait Source {
     fn kind(&self) -> Kind;
 
-    /// Sessions running now, in the source's own order (the feed keeps it).
+    /// Sessions running now, in the source's own order (the feed keeps it
+    /// on first sight, then holds each session's first-seen position).
     /// A source with no process table to scan overrides the whole feed
     /// entry point instead; see `feed`.
     fn scan(&self) -> io::Result<Vec<Discovered>>;

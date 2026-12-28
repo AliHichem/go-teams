@@ -6,6 +6,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-28
+
+### Fixed
+
+- Agent order is stable between polls, so keyboard navigation follows the
+  pane instead of jumping as the feed refreshes.
+
 ## [0.8.0] - 2026-12-27
 
 Four more agent sources land on top of the seam from `0.7.0`, bringing the

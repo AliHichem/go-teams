@@ -318,11 +318,20 @@ impl App {
         for ag in &mut agents {
             ag.subs = model::tree(&ag.session, &subs, now);
         }
-        self.agents = agents;
-        self.sel = clamp(self.sel as isize, self.agents.len());
+        // Selection follows the agent, not its row: a poll may insert,
+        // remove or (across restarts of a scan) reorder agents, and the
+        // index alone would silently select a different agent.
+        let prev_key = self.agents.get(self.sel).map(|a| a.key.clone());
+        let prev_sel = self.sel;
+        self.agents = order_agents(agents);
+        self.sel = restored_sel(prev_key.as_deref(), prev_sel, &self.agents);
         // A selected subagent may have exited the feed since the last poll.
         if let Some(p) = &self.sub_sel {
-            if Self::find_sub(&self.agents[self.sel].subs, p).is_none() {
+            let gone = self
+                .agents
+                .get(self.sel)
+                .is_none_or(|a| Self::find_sub(&a.subs, p).is_none());
+            if gone {
                 self.sub_sel = None;
             }
         }
@@ -651,6 +660,63 @@ impl App {
     }
 }
 
+/// Agents in agents-pane order: a running master checkout's card first,
+/// its linked worktrees' cards right after it, everything else in feed
+/// order. This is the order `tui::view::agent_cards` draws, so storing it
+/// here keeps keyboard navigation (`flat_rows`) and the timeline lanes
+/// walking the rows the user sees, top to bottom. Re-running it is a
+/// no-op. When several agents share one master checkout, only the first
+/// carries the worktrees.
+fn order_agents(agents: Vec<Agent>) -> Vec<Agent> {
+    let masters: std::collections::HashSet<&str> = agents
+        .iter()
+        .filter(|ag| ag.is_master())
+        .filter_map(|ag| ag.master())
+        .collect();
+    let under_master = |ag: &Agent| {
+        !ag.is_master() && ag.master().is_some_and(|m| masters.contains(m))
+    };
+    let mut order: Vec<usize> = Vec::with_capacity(agents.len());
+    let mut carried: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (idx, ag) in agents.iter().enumerate() {
+        if under_master(ag) {
+            continue;
+        }
+        order.push(idx);
+        if ag.is_master() {
+            if let Some(main) = ag.master() {
+                if carried.insert(main) {
+                    order.extend(
+                        agents
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, o)| !o.is_master() && o.master() == ag.master())
+                            .map(|(i, _)| i),
+                    );
+                }
+            }
+        }
+    }
+    debug_assert_eq!(order.len(), agents.len());
+    let mut slots: Vec<Option<Agent>> = agents.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .map(|i| slots[i].take().expect("each agent once"))
+        .collect()
+}
+
+/// Index of the agent with `prev_key` in the new list; when it is gone (or
+/// never existed), the old index clamped into the new list, so the agent
+/// that slid into its place takes over the selection.
+fn restored_sel(prev_key: Option<&str>, prev_sel: usize, agents: &[Agent]) -> usize {
+    if let Some(key) = prev_key {
+        if let Some(i) = agents.iter().position(|a| a.key == key) {
+            return i;
+        }
+    }
+    clamp(prev_sel as isize, agents.len())
+}
+
 /// Keeps index `i` in 0..n, 0 when n is 0.
 fn clamp(i: isize, n: usize) -> usize {
     if n == 0 || i < 0 {
@@ -702,6 +768,72 @@ mod tests {
         app.styles = Styles::new(true);
         app.kitty = false;
         app
+    }
+
+    #[test]
+    fn restored_sel_follows_the_agent_when_rows_move() {
+        let agents = vec![
+            agent("new", "s0", 0, "/app/x/new", State::Working),
+            agent("Review jon", "s2", 2, "/app/x/jon", State::Waiting),
+            agent("Review mveek", "s1", 1, "/app/x/mveek", State::Working),
+        ];
+        // s1 was selected at row 0; an insert and a reorder moved it to row 2.
+        assert_eq!(restored_sel(Some("s1"), 0, &agents), 2);
+        // Selected agent exited: clamped old index takes over.
+        assert_eq!(restored_sel(Some("gone"), 1, &agents), 1);
+        assert_eq!(restored_sel(Some("gone"), 9, &agents), 2);
+        assert_eq!(restored_sel(None, 9, &agents), 2);
+        assert_eq!(restored_sel(Some("s1"), 0, &[]), 0);
+    }
+
+    #[test]
+    fn order_agents_puts_master_and_worktrees_in_pane_order() {
+        // Feed (pid) order from the reported cast: a worktree of the
+        // running master first, then the master, then an unrelated
+        // agent, then the master's other worktrees.
+        let ag = |name: &str, key: &str, cwd: &str, checkout: Option<crate::checkout::Checkout>| {
+            let mut a = agent(name, key, 0, cwd, State::Idle);
+            a.checkout = checkout;
+            a
+        };
+        let master = crate::checkout::Checkout {
+            top: "/app/mveek".into(),
+            main: "/app/mveek".into(),
+        };
+        let kid = |dir: &str| {
+            Some(crate::checkout::Checkout {
+                top: format!("/app/mveek/worktree/{dir}"),
+                main: "/app/mveek".into(),
+            })
+        };
+        let feed_order = vec![
+            ag("jon", "jon", "/app/mveek/worktree/jon", kid("jon")),
+            ag("mveek", "mveek", "/app/mveek", Some(master)),
+            ag("go-teams", "go-teams", "/app/go-teams/go-teams", None),
+            ag("lili", "lili", "/app/mveek/worktree/lili", kid("lili")),
+            ag("david", "david", "/app/mveek/worktree/david", kid("david")),
+        ];
+        let ordered = order_agents(feed_order);
+        let keys: Vec<&str> = ordered.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(keys, vec!["mveek", "jon", "lili", "david", "go-teams"]);
+        // Idempotent: pane order fed back in stays put.
+        let again: Vec<String> = order_agents(ordered.clone())
+            .iter()
+            .map(|a| a.key.clone())
+            .collect();
+        assert_eq!(again, keys.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        // Down walks the pane top to bottom.
+        let mut app = App::new(test_feed());
+        app.agents = ordered;
+        app.sel = 0;
+        for want in ["jon", "lili", "david", "go-teams", "go-teams"] {
+            app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+            assert_eq!(app.agents[app.sel].key, want);
+        }
+        for want in ["david", "lili", "jon", "mveek", "mveek"] {
+            app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+            assert_eq!(app.agents[app.sel].key, want);
+        }
     }
 
     /// Draws the app into an off-screen terminal and returns its buffer.
