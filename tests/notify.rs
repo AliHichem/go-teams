@@ -1,7 +1,7 @@
 //! Notifications end to end: a fake `/proc` omp session driven through
 //! `App::refresh` with a logging fake `notify-send` first on `PATH`.
-//! Covers: quiet first poll, waiting fires once, back-to-working is
-//! quiet, and the process exiting fires done.
+//! Covers: quiet first poll, entering waiting staying quiet, and the
+//! process exiting firing done.
 
 use std::fs;
 use std::io::Write;
@@ -43,7 +43,7 @@ fn wait_log(log: &Path, needle: &str) {
 }
 
 #[test]
-fn waiting_then_done_notify_once_each() {
+fn done_notifies_waiting_stays_quiet() {
     let root = tempfile::tempdir().unwrap();
     let base = root.path();
     let cwd = "/app/x";
@@ -102,22 +102,20 @@ fn waiting_then_done_notify_once_each() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(!log.exists(), "first poll must stay quiet");
 
-    // Assistant answer with no tool calls -> waiting: fires once, with
-    // the answer preview as the body.
+    // Assistant answer with no tool calls -> waiting: stays quiet.
+    // (Notifications fire on done only.)
     append(&transcript, answer);
     app.refresh();
-    wait_log(&log, "--icon=go-teams");
-    wait_log(&log, "is waiting");
-    wait_log(&log, "all done, your call");
-
-    // Still waiting next poll: no repeat.
     app.refresh();
     std::thread::sleep(Duration::from_millis(100));
-    let text = fs::read_to_string(&log).unwrap();
-    assert_eq!(text.matches("is waiting").count(), 1, "log: {text}");
+    assert!(!log.exists(), "waiting must stay quiet");
 
-    // Process exits -> done.
+    // Process exits -> done: fires once, with the icon argument.
     fs::remove_dir_all(&pid_dir).unwrap();
     app.refresh();
+    wait_log(&log, "--icon=go-teams");
     wait_log(&log, "is done");
+    let text = fs::read_to_string(&log).unwrap();
+    assert_eq!(text.matches("is done").count(), 1, "log: {text}");
+    assert!(!text.contains("is waiting"), "log: {text}");
 }

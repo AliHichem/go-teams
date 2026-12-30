@@ -71,7 +71,7 @@ usage: go-teams [-print] [-tail N] [-notify] [--version]
 |---|---|
 | `-print`, `--print` | Print a one-shot text snapshot and exit (no TUI) |
 | `-tail N`, `--tail N`, `-tail=N` | Records per agent in `-print` mode (default `5`) |
-| `-notify`, `--notify` | TUI only: desktop notification (via `notify-send`, Linux) when an agent starts waiting for you or finishes. Off by default; toggle anytime with `n` |
+| `-notify`, `--notify` | TUI only: desktop notification (via `notify-send`, Linux) when an agent finishes. Off by default; toggle anytime with `n` |
 | `-version`, `--version` | Print `go-teams <version>` and exit |
 
 Unknown flags exit with status 2; runtime failures exit 1.
@@ -88,7 +88,7 @@ Unknown flags exit with status 2; runtime failures exit 1.
 | `{` / `}` | Step through earlier sessions for the selected agent's directory (`}` from the live session enters the list at its newest entry) |
 | `t` | Toggle tool-call display |
 | `a` | Toggle inactive subagents |
-| `n` | Toggle desktop notifications for waiting/done transitions (needs `notify-send`; see `-notify`) |
+| `n` | Toggle desktop notifications for agents finishing (needs `notify-send`; see `-notify`) |
 | `q` or `Ctrl-C` | Quit |
 
 ### Environment

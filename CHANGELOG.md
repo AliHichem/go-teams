@@ -6,6 +6,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-30
+
+### Added
+
+- Opt-in Linux desktop notifications: `-notify`/`--notify` (or the `n` key in the TUI) sends a `notify-send` notification when an agent finishes. Off by default; clicking a notification does nothing.
+- App icon (`assets/go-teams.svg`, cyan/green `GT` tile) plus a desktop entry: `install.sh` installs both under the prefix (`share/icons/hicolor/scalable/apps`, `share/applications`), so the installed binary has an icon in launchers and its notifications show it; `just dist` packs both files too. Notifications prefer the installed 512px PNG (`assets/go-teams.png`), since some notification daemons will not render an SVG `image-path`.
+
 ## [1.0.0] - 2026-12-28
 
 First stable, packaged release: the point at which go-teams is declared

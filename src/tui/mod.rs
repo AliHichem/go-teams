@@ -154,7 +154,7 @@ impl Styles {
 }
 
 /// Shows the feed until the user quits. The board is the starting view.
-/// `notify` turns on desktop notifications for waiting/done transitions.
+/// `notify` turns on desktop notifications for agents finishing.
 pub fn run(feed: Feed, notify: bool) -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
     let mut app = App::new(feed, notify);
@@ -268,7 +268,7 @@ pub struct App {
     /// Whether inactive (done/idle) subagents show in the agents pane
     /// (toggled by `a`); off by default so a busy session stays readable.
     show_inactive: bool,
-    /// Whether waiting/done transitions send a desktop notification
+    /// Whether an agent finishing sends a desktop notification
     /// (`-notify` flag, toggled by `n`); off by default.
     notify: bool,
     /// Generated pictures, cached by dir name; grows as new agents appear.
