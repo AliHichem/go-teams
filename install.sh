@@ -7,6 +7,9 @@ set -eu
 
 PREFIX=${PREFIX:-$HOME/.local}
 bindir=$PREFIX/bin
+icondir=$PREFIX/share/icons/hicolor/scalable/apps
+pngdir=$PREFIX/share/icons/hicolor/512x512/apps
+appdir=$PREFIX/share/applications
 name=go-teams
 repo=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo_version=$(sed -n 's/^version = "\([^"]*\)"/v\1/p' "$repo/Cargo.toml" | head -n 1)
@@ -373,6 +376,17 @@ do_install() {
 	mv -f "$bindir/$name.tmp.$$" "$bindir/$name"
 	ok "installed $bindir/$name ($repo_version)"
 
+	# App icon + desktop entry: the icon shows in notifications and makes
+	# the installed binary recognisable to the desktop environment.
+	mkdir -p "$icondir" "$pngdir" "$appdir"
+	install -m 0644 "$repo/assets/$name.svg" "$icondir/$name.svg"
+	install -m 0644 "$repo/assets/$name.png" "$pngdir/$name.png"
+	install -m 0644 "$repo/assets/$name.desktop" "$appdir/$name.desktop"
+	if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+		gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" 2>/dev/null || true
+	fi
+	ok "installed icon $icondir/$name.svg and $appdir/$name.desktop"
+
 	case ":$PATH:" in
 	*":$bindir:"*)
 		ok "ready: run '$name' (snapshot: $name -print)"
@@ -383,6 +397,7 @@ do_install() {
 
 do_uninstall() {
 	inst=$(installed_version)
+	removed=
 	if [ -e "$bindir/$name" ]; then
 		rm -f -- "$bindir/$name"
 		if [ -n "$inst" ]; then
@@ -390,8 +405,25 @@ do_uninstall() {
 		else
 			ok "removed $bindir/$name"
 		fi
-	else
-		ok "$bindir/$name is not installed; nothing to do"
+		removed=1
+	fi
+	if [ -e "$icondir/$name.svg" ]; then
+		rm -f -- "$icondir/$name.svg"
+		ok "removed $icondir/$name.svg"
+		removed=1
+	fi
+	if [ -e "$pngdir/$name.png" ]; then
+		rm -f -- "$pngdir/$name.png"
+		ok "removed $pngdir/$name.png"
+		removed=1
+	fi
+	if [ -e "$appdir/$name.desktop" ]; then
+		rm -f -- "$appdir/$name.desktop"
+		ok "removed $appdir/$name.desktop"
+		removed=1
+	fi
+	if [ -z "$removed" ]; then
+		ok "$name is not installed; nothing to do"
 	fi
 }
 

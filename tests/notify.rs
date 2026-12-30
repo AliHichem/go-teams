@@ -106,6 +106,7 @@ fn waiting_then_done_notify_once_each() {
     // the answer preview as the body.
     append(&transcript, answer);
     app.refresh();
+    wait_log(&log, "--icon=go-teams");
     wait_log(&log, "is waiting");
     wait_log(&log, "all done, your call");
 

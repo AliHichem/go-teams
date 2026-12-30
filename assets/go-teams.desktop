@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=go-teams
+GenericName=Agent Session Monitor
+Comment=Read-only terminal UI for running agent sessions
+Exec=go-teams
+Icon=go-teams
+Terminal=true
+Categories=Utility;Monitor;
+Keywords=agents;terminal;monitoring;

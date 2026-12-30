@@ -72,14 +72,38 @@ fn label(ag: &Agent) -> String {
     }
 }
 
+/// The `notify-send --icon` value for a binary in `bin_dir`: the installed
+/// PNG icon (`<prefix>/share/icons/hicolor/512x512/apps/go-teams.png`, next
+/// to the prefix's `bin/`) when it exists — some notification daemons will
+/// not render an SVG `image-path`, but PNG is universal — else the
+/// installed SVG, else the theme name `go-teams`, which the installer's
+/// icon satisfies when the binary runs from `target/`.
+fn icon_for(bin_dir: &std::path::Path) -> String {
+    for rel in [
+        "../share/icons/hicolor/512x512/apps/go-teams.png",
+        "../share/icons/hicolor/scalable/apps/go-teams.svg",
+    ] {
+        let installed = bin_dir.join(rel);
+        if installed.exists() {
+            return installed.to_string_lossy().into_owned();
+        }
+    }
+    "go-teams".to_string()
+}
+
 /// Shows `notice` via `notify-send`, without waiting for it to exit.
 /// Any failure (no binary, no notification daemon) is ignored.
 pub fn send(notice: &Notice) {
     #[cfg(target_os = "linux")]
     {
+        let icon = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|d| icon_for(d)))
+            .unwrap_or_else(|| "go-teams".to_string());
         let _ = Command::new("notify-send")
             .args([
                 "--app-name=go-teams",
+                &format!("--icon={icon}"),
                 &format!("--urgency={}", notice.urgency),
                 &notice.title,
                 &notice.body,
@@ -154,6 +178,24 @@ mod tests {
         assert_eq!(got[0].title, "proj is done");
         assert_eq!(got[0].body, "/work/proj");
         assert_eq!(got[0].urgency, "low");
+    }
+
+    #[test]
+    fn icon_prefers_installed_png_then_svg_then_theme_name() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        assert_eq!(icon_for(&bin), "go-teams");
+        let apps = root.path().join("share/icons/hicolor/scalable/apps");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(apps.join("go-teams.svg"), "<svg/>").unwrap();
+        let got = icon_for(&bin);
+        assert!(got.ends_with("share/icons/hicolor/scalable/apps/go-teams.svg"), "{got}");
+        let png_dir = root.path().join("share/icons/hicolor/512x512/apps");
+        std::fs::create_dir_all(&png_dir).unwrap();
+        std::fs::write(png_dir.join("go-teams.png"), "png").unwrap();
+        let got = icon_for(&bin);
+        assert!(got.ends_with("share/icons/hicolor/512x512/apps/go-teams.png"), "{got}");
     }
 
     #[test]
