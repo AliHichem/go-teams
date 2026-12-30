@@ -12,12 +12,13 @@ use go_teams::feed::Feed;
 use go_teams::model::{self, Agent};
 use go_teams::sources::{Claude, Codex, Cursor, Gemini, Omp, OpenCode};
 
-const USAGE: &str = "usage: go-teams [-print] [-tail N] [--version]";
+const USAGE: &str = "usage: go-teams [-print] [-tail N] [-notify] [--version]";
 
 struct Opts {
     print: bool,
     tail: usize,
     version: bool,
+    notify: bool,
 }
 
 fn parse_args() -> Result<Opts, String> {
@@ -29,11 +30,13 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Opts, String> {
         print: false,
         tail: 5,
         version: false,
+        notify: false,
     };
     let mut args = args;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-print" | "--print" => o.print = true,
+            "-notify" | "--notify" => o.notify = true,
             "-version" | "--version" => o.version = true,
             "-tail" | "--tail" => {
                 let v = args.next().ok_or("flag needs an argument: -tail")?;
@@ -62,7 +65,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if !opts.print {
-        return match go_teams::tui::run(new_feed()) {
+        return match go_teams::tui::run(new_feed(), opts.notify) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("go-teams: {e}");
@@ -259,7 +262,10 @@ mod tests {
             assert!(o.version && !o.print);
         }
         let o = parse_strs(&["-print", "-tail=2"]).unwrap();
-        assert!(o.print && !o.version && o.tail == 2);
+        assert!(o.print && !o.version && o.tail == 2 && !o.notify);
+        for flag in ["-notify", "--notify"] {
+            assert!(parse_strs(&[flag]).unwrap().notify);
+        }
     }
 
     #[test]

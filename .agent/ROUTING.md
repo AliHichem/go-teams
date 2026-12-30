@@ -13,6 +13,7 @@ MIGRATION | .agent/context/MIGRATION-PEERS.md (decisions, steps) ; only when rep
 MODEL | src/model.rs (fold: agent keys, names)
 STATE | src/status.rs (working / waiting / idle)
 TUI | src/tui/mod.rs package doc (state, keys, poll loop, run) ; then src/tui/view.rs for layout, agent cards, chat and details
+NOTIFY | src/tui/notify.rs (waiting/done transition detection, `notify-send` sender)
 TEXT | src/tui/text.rs (clip, one_line, preview, stamp, wrap, fnv1a)
 AVATARS | src/tui/avatar.rs (procedural generator, placement, half blocks)
 ICONS | src/tui/icon.rs (vendor marks rasterized from SVG paths: Claude starburst, omp M, Codex knot, Cursor cube; placement before agent names)

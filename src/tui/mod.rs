@@ -11,6 +11,7 @@
 mod avatar;
 mod icon;
 mod kitty;
+mod notify;
 mod text;
 mod view;
 
@@ -39,10 +40,12 @@ const AGENTS_W: i32 = 96;
 const SESSION_W: i32 = 36;
 /// Earlier sessions shown in the selector; the rest scroll.
 const HIST_VISIBLE: usize = 5;
-const HINTS_BOARD: &str = "[Tab] Switch Section  [^/v] Navigate  [c] Conversation  [t] Tools  [a] Inactive subs  [q] Quit";
-const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Section  [c/esc] Agents  [t] Tools  [a] Inactive subs  [q] Quit";
-const HINTS_STATS: &str = "[^/v] Navigate lanes  [Tab] Switch Section  [a] Inactive subs  [q] Quit";
-const HINTS_TIMELINE: &str = "[^/v] Navigate  [Tab] Switch Section  [a] Inactive subs  [q] Quit";
+const HINTS_BOARD: &str = "[Tab] Switch Section  [^/v] Navigate  [c] Conversation  [t] Tools  [a] Inactive subs  [n] Notify  [q] Quit";
+const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Section  [c/esc] Agents  [t] Tools  [a] Inactive subs  [n] Notify  [q] Quit";
+const HINTS_STATS: &str =
+    "[^/v] Navigate lanes  [Tab] Switch Section  [a] Inactive subs  [n] Notify  [q] Quit";
+const HINTS_TIMELINE: &str =
+    "[^/v] Navigate  [Tab] Switch Section  [a] Inactive subs  [n] Notify  [q] Quit";
 
 /// Whether styled output (colour, bold, reverse) is emitted, given NO_COLOR
 /// and TERM. The Go tool overrides termenv's CI-forced Ascii profile; ratatui
@@ -151,9 +154,10 @@ impl Styles {
 }
 
 /// Shows the feed until the user quits. The board is the starting view.
-pub fn run(feed: Feed) -> io::Result<()> {
+/// `notify` turns on desktop notifications for waiting/done transitions.
+pub fn run(feed: Feed, notify: bool) -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
-    let mut app = App::new(feed);
+    let mut app = App::new(feed, notify);
     if !app.kitty {
         // Raw mode is on, so the terminal's reply is neither echoed nor line
         // buffered. Without Kitty the pictures fall back to half blocks.
@@ -264,6 +268,9 @@ pub struct App {
     /// Whether inactive (done/idle) subagents show in the agents pane
     /// (toggled by `a`); off by default so a busy session stays readable.
     show_inactive: bool,
+    /// Whether waiting/done transitions send a desktop notification
+    /// (`-notify` flag, toggled by `n`); off by default.
+    notify: bool,
     /// Generated pictures, cached by dir name; grows as new agents appear.
     pics: Vec<Avatar>,
     id_base: u32,
@@ -276,7 +283,7 @@ impl App {
     /// A board view over `feed`, listing earlier sessions through the
     /// selected agent's source. Pictures are generated on demand in
     /// [`Self::draw`] and cached in `pics`.
-    pub fn new(feed: Feed) -> App {
+    pub fn new(feed: Feed, notify: bool) -> App {
         App {
             feed,
             agents: Vec::new(),
@@ -293,6 +300,7 @@ impl App {
             labels: HashMap::new(),
             show_tools: false,
             show_inactive: false,
+            notify,
             pics: Vec::new(),
             id_base: avatar::id_base(),
             kitty: kitty::use_kitty(),
@@ -308,10 +316,16 @@ impl App {
 
     /// Polls the feed once and folds the live sessions into agents.
     pub fn refresh(&mut self) {
-        match self.feed.poll() {
-            Ok(()) => self.err = None,
-            Err(e) => self.err = Some(e.to_string()),
-        }
+        let polled = match self.feed.poll() {
+            Ok(()) => {
+                self.err = None;
+                true
+            }
+            Err(e) => {
+                self.err = Some(e.to_string());
+                false
+            }
+        };
         let now = SystemTime::now();
         let mut agents = model::fold(self.feed.live(), now);
         let subs = self.feed.subs().clone();
@@ -323,7 +337,13 @@ impl App {
         // index alone would silently select a different agent.
         let prev_key = self.agents.get(self.sel).map(|a| a.key.clone());
         let prev_sel = self.sel;
-        self.agents = order_agents(agents);
+        let ordered = order_agents(agents);
+        if self.notify && polled {
+            for notice in notify::transitions(&self.agents, &ordered) {
+                notify::send(&notice);
+            }
+        }
+        self.agents = ordered;
         self.sel = restored_sel(prev_key.as_deref(), prev_sel, &self.agents);
         // A selected subagent may have exited the feed since the last poll.
         if let Some(p) = &self.sub_sel {
@@ -472,6 +492,7 @@ impl App {
             KeyCode::Esc if plain => self.focus = Focus::Agents,
             KeyCode::Char('t') if plain => self.show_tools = !self.show_tools,
             KeyCode::Char('a') if plain => self.show_inactive = !self.show_inactive,
+            KeyCode::Char('n') if plain => self.notify = !self.notify,
             KeyCode::Up if plain => self.up_or_scroll(),
             KeyCode::Char('k') if plain => self.up_or_scroll(),
             KeyCode::Down if plain => self.down_or_scroll(),
@@ -759,7 +780,7 @@ mod tests {
 
     /// A board of three sessions, one per worktree dir that has an avatar.
     fn board_app() -> App {
-        let mut app = App::new(test_feed());
+        let mut app = App::new(test_feed(), false);
         app.agents = vec![
             agent("Review mveek", "s1", 1, "/app/x/mveek", State::Working),
             agent("Review jon", "s2", 2, "/app/x/jon", State::Waiting),
@@ -823,7 +844,7 @@ mod tests {
             .collect();
         assert_eq!(again, keys.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         // Down walks the pane top to bottom.
-        let mut app = App::new(test_feed());
+        let mut app = App::new(test_feed(), false);
         app.agents = ordered;
         app.sel = 0;
         for want in ["jon", "lili", "david", "go-teams", "go-teams"] {
@@ -1010,7 +1031,7 @@ mod tests {
             });
             ag
         };
-        let mut app = App::new(test_feed());
+        let mut app = App::new(test_feed(), false);
         app.agents = vec![
             in_checkout(
                 agent("Review jon", "s1", 1, "/app/w/ai/jon", State::Waiting),

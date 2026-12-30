@@ -64,13 +64,14 @@ go-teams -print -tail 2
 ### Flags
 
 ```
-usage: go-teams [-print] [-tail N] [--version]
+usage: go-teams [-print] [-tail N] [-notify] [--version]
 ```
 
 | Flag | Effect |
 |---|---|
 | `-print`, `--print` | Print a one-shot text snapshot and exit (no TUI) |
 | `-tail N`, `--tail N`, `-tail=N` | Records per agent in `-print` mode (default `5`) |
+| `-notify`, `--notify` | TUI only: desktop notification (via `notify-send`, Linux) when an agent starts waiting for you or finishes. Off by default; toggle anytime with `n` |
 | `-version`, `--version` | Print `go-teams <version>` and exit |
 
 Unknown flags exit with status 2; runtime failures exit 1.
@@ -87,6 +88,7 @@ Unknown flags exit with status 2; runtime failures exit 1.
 | `{` / `}` | Step through earlier sessions for the selected agent's directory (`}` from the live session enters the list at its newest entry) |
 | `t` | Toggle tool-call display |
 | `a` | Toggle inactive subagents |
+| `n` | Toggle desktop notifications for waiting/done transitions (needs `notify-send`; see `-notify`) |
 | `q` or `Ctrl-C` | Quit |
 
 ### Environment
@@ -134,7 +136,7 @@ src/feed.rs        500 ms polling over sources, transcript + subagent walks
 src/model.rs       fold sessions into agents/subagent trees
 src/status.rs      working / waiting / idle / done
 src/checkout.rs    git checkout of a cwd (read from .git)
-src/tui/           ratatui board: mod (state/keys), view, text, avatar, kitty
+src/tui/           ratatui board: mod (state/keys), view, text, avatar, kitty, notify
 ```
 
 ## Troubleshooting
@@ -142,3 +144,4 @@ src/tui/           ratatui board: mod (state/keys), view, text, avatar, kitty
 - **`0 running sessions`** — no omp, Claude, Gemini, Codex, Cursor Agent or OpenCode process was found under `/proc`, or no transcript could be resolved for it. Check that omp/Claude/Gemini/Codex/Cursor/OpenCode is running on this machine and that `HOME` points at the profile that owns `~/.omp/agent/`, `~/.claude/`, `~/.gemini/`, `~/.codex/`, `~/.muse/` and `~/.local/share/opencode/` (`go-teams` reads `$HOME/.omp/agent`, `$CLAUDE_CONFIG_DIR` or `$HOME/.claude`, `$GEMINI_CLI_HOME` or `$HOME/.gemini`, `$CODEX_HOME` or `$HOME/.codex`, `$CURSOR_CONFIG_DIR` or `$HOME/.cursor`, and `$XDG_DATA_HOME/opencode/opencode.db` or `$HOME/.local/share/opencode/opencode.db`).
 - **Avatars look wrong / missing** — your terminal likely lacks Kitty graphics; `go-teams` falls back to half-blocks automatically. On kitty/Ghostty it should use images; set `GO_TEAMS_IMAGES=kitty` only as a last resort.
 - **No colours** — `NO_COLOR` is set or `TERM=dumb`; unset either to restore styling.
+- **No notifications with `-notify`** — they are sent through `notify-send` (libnotify) to your desktop notification daemon; install it (`notify-send` on your `PATH`) and have a daemon running (e.g. dunst, mako, GNOME/KDE notifications). Missing `notify-send` fails silently. Clicking a notification does nothing.
