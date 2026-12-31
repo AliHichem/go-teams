@@ -40,11 +40,15 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "-version" | "--version" => o.version = true,
             "-tail" | "--tail" => {
                 let v = args.next().ok_or("flag needs an argument: -tail")?;
-                o.tail = v.parse().map_err(|_| format!("invalid -tail value {v:?}"))?;
+                o.tail = v
+                    .parse()
+                    .map_err(|_| format!("invalid -tail value {v:?}"))?;
             }
             s if s.starts_with("-tail=") || s.starts_with("--tail=") => {
                 let v = s.split_once('=').map_or("", |(_, v)| v);
-                o.tail = v.parse().map_err(|_| format!("invalid -tail value {v:?}"))?;
+                o.tail = v
+                    .parse()
+                    .map_err(|_| format!("invalid -tail value {v:?}"))?;
             }
             other => return Err(format!("unknown flag {other}")),
         }
@@ -164,7 +168,11 @@ fn new_feed() -> Feed {
         Box::new(Claude::new("/proc", claude_config_dir().join("projects"))),
         Box::new(Gemini::new("/proc", gemini_home_dir())),
         Box::new(Codex::new("/proc", codex_home())),
-        Box::new(Cursor::new("/proc", cursor_projects_dir(), cursor_config_dir().join("chats"))),
+        Box::new(Cursor::new(
+            "/proc",
+            cursor_projects_dir(),
+            cursor_config_dir().join("chats"),
+        )),
         Box::new(OpenCode::new(opencode_db(), "/proc")),
     ])
 }
@@ -188,7 +196,11 @@ fn opencode_db() -> PathBuf {
 fn run(w: &mut impl Write, tail: usize) -> io::Result<()> {
     let mut f = new_feed();
     f.poll()?;
-    render(w, &model::fold_with(f.live(), f.subs(), SystemTime::now()), tail)
+    render(
+        w,
+        &model::fold_with(f.live(), f.subs(), SystemTime::now()),
+        tail,
+    )
 }
 
 fn print_subs(w: &mut impl Write, subs: &[model::Sub], depth: usize) -> io::Result<()> {
@@ -240,9 +252,7 @@ fn render(w: &mut impl Write, agents: &[Agent], tail: usize) -> io::Result<()> {
 fn rfc3339(t: Option<DateTime<FixedOffset>>) -> String {
     match t {
         None => "0001-01-01T00:00:00Z".to_string(),
-        Some(t) if t.offset().local_minus_utc() == 0 => {
-            t.format("%Y-%m-%dT%H:%M:%SZ").to_string()
-        }
+        Some(t) if t.offset().local_minus_utc() == 0 => t.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         Some(t) => t.format("%Y-%m-%dT%H:%M:%S%:z").to_string(),
     }
 }

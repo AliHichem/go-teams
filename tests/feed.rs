@@ -297,7 +297,11 @@ fn poll_mixes_sources_with_distinct_kinds() {
     let keys: Vec<&str> = agents.iter().map(|a| a.key.as_str()).collect();
     assert_eq!(
         keys,
-        ["omp:s1", "omp:pid:239518", "claude:33333333-3333-3333-3333-333333333333"]
+        [
+            "omp:s1",
+            "omp:pid:239518",
+            "claude:33333333-3333-3333-3333-333333333333"
+        ]
     );
     assert_eq!(agents[2].state, State::Waiting);
 
@@ -398,7 +402,10 @@ fn poll_reads_cursor_transcript() {
     assert_eq!(s.session.id, id);
     let texts: Vec<&str> = s.session.records.iter().map(|r| r.text.as_str()).collect();
     assert_eq!(texts, ["cursor hi", "cursor hello"]);
-    assert_eq!(s.session.records[0].time.map(|t| t.to_rfc3339()), Some("2026-09-03T06:52:00-07:00".into()));
+    assert_eq!(
+        s.session.records[0].time.map(|t| t.to_rfc3339()),
+        Some("2026-09-03T06:52:00-07:00".into())
+    );
 
     let agents = model::fold_with(live, f.subs(), SystemTime::now());
     assert_eq!(agents[0].key, format!("cursor:{id}"));
@@ -495,7 +502,12 @@ fn poll_reads_opencode_database_sessions() {
     assert_eq!(top.session.id, "ses_top");
     assert_eq!(top.session.title, "OC top");
     assert_eq!(top.session.model_tokens["oc-m"], 11);
-    let texts: Vec<&str> = top.session.records.iter().map(|r| r.text.as_str()).collect();
+    let texts: Vec<&str> = top
+        .session
+        .records
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect();
     assert_eq!(texts, ["oc hi", "oc hello"]);
     assert!(top.session.last.tool_calls);
 
@@ -522,7 +534,11 @@ fn poll_reads_opencode_database_sessions() {
         [now + 5_000],
     )
     .unwrap();
-    db.execute("UPDATE session_v2 SET time_updated=?1 WHERE id='ses_top'", [now + 6_000]).unwrap();
+    db.execute(
+        "UPDATE session_v2 SET time_updated=?1 WHERE id='ses_top'",
+        [now + 6_000],
+    )
+    .unwrap();
     drop(db);
     std::thread::sleep(Duration::from_millis(5));
     f.poll().unwrap();

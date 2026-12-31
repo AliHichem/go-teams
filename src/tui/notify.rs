@@ -137,12 +137,18 @@ mod tests {
         std::fs::create_dir_all(&apps).unwrap();
         std::fs::write(apps.join("go-teams.svg"), "<svg/>").unwrap();
         let got = icon_for(&bin);
-        assert!(got.ends_with("share/icons/hicolor/scalable/apps/go-teams.svg"), "{got}");
+        assert!(
+            got.ends_with("share/icons/hicolor/scalable/apps/go-teams.svg"),
+            "{got}"
+        );
         let png_dir = root.path().join("share/icons/hicolor/512x512/apps");
         std::fs::create_dir_all(&png_dir).unwrap();
         std::fs::write(png_dir.join("go-teams.png"), "png").unwrap();
         let got = icon_for(&bin);
-        assert!(got.ends_with("share/icons/hicolor/512x512/apps/go-teams.png"), "{got}");
+        assert!(
+            got.ends_with("share/icons/hicolor/512x512/apps/go-teams.png"),
+            "{got}"
+        );
     }
 
     #[test]

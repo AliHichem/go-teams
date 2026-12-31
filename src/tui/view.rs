@@ -23,16 +23,15 @@ use super::avatar::{
     self, Placement, Slot, AVATAR_COLS, AVATAR_ROWS, MINI_AVATAR_COLS, MINI_AVATAR_ROWS,
 };
 use super::icon::{self, ICON_COLS, ICON_ROWS};
-use super::text::{clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap};
 use super::kanban::{self, Status as TicketStatus};
+use super::text::{clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap};
 use super::{
-    App, AGENTS_MIN_W, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_KANBAN, HINTS_STATS,
-    HINTS_TIMELINE,
-    HIST_VISIBLE, SESSION_W, SessionTab, STACK_BELOW,
+    App, Focus, SessionTab, AGENTS_MIN_W, AGENTS_W, HINTS_BOARD, HINTS_CHAT, HINTS_KANBAN,
+    HINTS_STATS, HINTS_TIMELINE, HIST_VISIBLE, SESSION_W, STACK_BELOW,
 };
 use crate::model::Agent;
-use crate::transcript::Record;
 use crate::status::State;
+use crate::transcript::Record;
 
 /// Colours a sender's name and bubble border take. A name keeps its colour
 /// across runs.
@@ -120,7 +119,7 @@ fn dim_rect(frame: &mut Frame, area: Rect) {
         for x in area.left()..area.right() {
             if let Some(cell) = buf.cell_mut((x, y)) {
                 cell.set_fg(dim_color(cell.fg));
-            cell.set_bg(dim_color(cell.bg));
+                cell.set_bg(dim_color(cell.bg));
                 cell.modifier.insert(ratatui::style::Modifier::DIM);
             }
         }
@@ -229,11 +228,10 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     let tl_h = timeline_height(app, height);
     let body_h = (height - 1 - err_h - tl_h).max(6); // the hints take one line
 
-    let mut placements = body(app, frame, 0, body_h);
     // Bottom row: the STATS pane on the left, the borderless timeline
     // filling the rest. On narrow terminals the stats pane gives way.
-    // Wide: the stats pane is as wide as the agents pane. Narrow: a quarter
-    // of the width, and none under 64 columns.
+    // Wide: the stats pane is as wide as the agents pane. Narrow: a
+    // quarter of the width, and none under 64 columns.
     let stats_w = if width >= STACK_BELOW {
         agents_pane(app, width, body_h).0
     } else if width >= 64 {
@@ -241,10 +239,18 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
     } else {
         0
     };
+    let mut placements = body(app, frame, 0, body_h);
     if stats_w > 0 {
         stats_pane(app, frame, 0, body_h, stats_w, tl_h);
     }
-    placements.extend(timeline_pane(app, frame, stats_w, body_h, width - stats_w, tl_h));
+    placements.extend(timeline_pane(
+        app,
+        frame,
+        stats_w,
+        body_h,
+        width - stats_w,
+        tl_h,
+    ));
     if let Some(err) = &app.err {
         draw_line(
             frame,
@@ -308,14 +314,7 @@ fn session_band_h(h: i32) -> i32 {
 /// only, with no inner rules. The box is highlighted while any of its
 /// parts has focus. Its content is inset by the same padding as every
 /// other bordered pane. Returns the conversation's pictures.
-fn session_pane(
-    app: &App,
-    frame: &mut Frame,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-) -> Vec<Placement> {
+fn session_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> Vec<Placement> {
     if w < PANE_CHROME_W + 2 || h < 12 {
         return Vec::new();
     }
@@ -341,11 +340,7 @@ fn session_pane(
     );
     // Tab bar: the kanban board, or the conversation it replaces.
     let inner_w = w - PANE_CHROME_W;
-    draw_line(
-        frame,
-        rect(x + 1 + pad_x, top, inner_w, 1),
-        tab_bar(app),
-    );
+    draw_line(frame, rect(x + 1 + pad_x, top, inner_w, 1), tab_bar(app));
     if app.tab == SessionTab::Kanban {
         let body_top = top + 2;
         let body_h = (y + h - 1 - pad_y) - body_top;
@@ -379,8 +374,7 @@ fn session_pane(
     );
 
     let chat_tw = w - PANE_CHROME_W;
-    let (bubbles, mut slots, first_shown, shown, total) =
-        chat_rows(app, chat_tw, chat_h - 2);
+    let (bubbles, mut slots, first_shown, shown, total) = chat_rows(app, chat_tw, chat_h - 2);
     let mut rows = Vec::with_capacity(bubbles.len() + 2);
     rows.push(chat_header(app));
     rows.extend(bubbles);
@@ -416,7 +410,10 @@ fn session_pane(
 /// grey, switched with `{`/`}`.
 fn tab_bar(app: &App) -> Line<'static> {
     let mut spans = Vec::new();
-    for (i, tab) in [SessionTab::Kanban, SessionTab::Conversation].iter().enumerate() {
+    for (i, tab) in [SessionTab::Kanban, SessionTab::Conversation]
+        .iter()
+        .enumerate()
+    {
         if i > 0 {
             spans.push(Span::raw(" "));
         }
@@ -484,7 +481,16 @@ fn kanban_card_h(t: &kanban::Ticket, w: u16, selected: bool) -> u16 {
 /// vendor icon at the right — the reference board's card anatomy, fed
 /// only with fields a ticket has. The selected card gets a cyan border
 /// and a green `▸` title. Returns the avatar and vendor-icon placements.
-fn kanban_card(app: &App, frame: &mut Frame, t: &kanban::Ticket, x: u16, y: u16, w: u16, selected: bool, h: u16) -> Vec<Placement> {
+fn kanban_card(
+    app: &App,
+    frame: &mut Frame,
+    t: &kanban::Ticket,
+    x: u16,
+    y: u16,
+    w: u16,
+    selected: bool,
+    h: u16,
+) -> Vec<Placement> {
     let border = if selected {
         app.styles.focus_border()
     } else {
@@ -625,7 +631,11 @@ fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
         Rect::new(area.x, area.y, area.width, 1),
         Line::from(Span::styled(
             clip(
-                &format!("{} tickets · {} projects", app.tickets.len(), projects.len()),
+                &format!(
+                    "{} tickets · {} projects",
+                    app.tickets.len(),
+                    projects.len()
+                ),
                 area.width as i32,
             ),
             app.styles.bold(),
@@ -685,9 +695,10 @@ fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
             );
             continue;
         }
-        let sel_row = app.kanban_sel.as_deref().and_then(|id| {
-            cols[i].iter().position(|t| t.id == id)
-        });
+        let sel_row = app
+            .kanban_sel
+            .as_deref()
+            .and_then(|id| cols[i].iter().position(|t| t.id == id));
         // Full cards stack at their own heights with no gap; window
         // upward from the selected card so it stays fully visible.
         let heights: Vec<u16> = if compact {
@@ -849,13 +860,7 @@ fn agents_need(app: &App) -> i32 {
                 + 2
                 + display_width(&ag.name) as i32
                 + reserve;
-            row.max(
-                ag.subs
-                    .iter()
-                    .map(|s| sub_need(s, 0))
-                    .max()
-                    .unwrap_or(0),
-            )
+            row.max(ag.subs.iter().map(|s| sub_need(s, 0)).max().unwrap_or(0))
         })
         .max()
         .unwrap_or(0);
@@ -1055,7 +1060,10 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
         show_inactive: bool,
         ancestors_last: &mut Vec<bool>,
     ) {
-        let visible_total = subs.iter().filter(|s| visible_sub(s, show_inactive)).count();
+        let visible_total = subs
+            .iter()
+            .filter(|s| visible_sub(s, show_inactive))
+            .count();
         let mut seen_visible = 0usize;
         for (idx, s) in subs.iter().enumerate() {
             let vis = visible_sub(s, show_inactive);
@@ -1079,7 +1087,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 });
             }
             ancestors_last.push(last);
-            push_subs(seq, agent, &s.subs, depth + 1, show_inactive, ancestors_last);
+            push_subs(
+                seq,
+                agent,
+                &s.subs,
+                depth + 1,
+                show_inactive,
+                ancestors_last,
+            );
             ancestors_last.pop();
         }
     }
@@ -1152,7 +1167,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: false,
                     tree_root: true,
                 });
-                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive, &mut Vec::new());
+                push_subs(
+                    &mut seq,
+                    idx,
+                    &ag.subs,
+                    0,
+                    app.show_inactive,
+                    &mut Vec::new(),
+                );
                 for (k, &kid) in kids.iter().enumerate() {
                     seq.push(Item::Card {
                         idx: kid,
@@ -1160,7 +1182,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                         last_in_group: k + 1 == kids.len(),
                         tree_root: false,
                     });
-                    push_subs(&mut seq, kid, &app.agents[kid].subs, 0, app.show_inactive, &mut Vec::new());
+                    push_subs(
+                        &mut seq,
+                        kid,
+                        &app.agents[kid].subs,
+                        0,
+                        app.show_inactive,
+                        &mut Vec::new(),
+                    );
                 }
                 continue;
             }
@@ -1179,7 +1208,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: last_of[&p] == idx,
                     tree_root: false,
                 });
-                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive, &mut Vec::new());
+                push_subs(
+                    &mut seq,
+                    idx,
+                    &ag.subs,
+                    0,
+                    app.show_inactive,
+                    &mut Vec::new(),
+                );
             }
             None => {
                 seq.push(Item::Card {
@@ -1188,7 +1224,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     last_in_group: false,
                     tree_root: false,
                 });
-                push_subs(&mut seq, idx, &ag.subs, 0, app.show_inactive, &mut Vec::new());
+                push_subs(
+                    &mut seq,
+                    idx,
+                    &ag.subs,
+                    0,
+                    app.show_inactive,
+                    &mut Vec::new(),
+                );
             }
         }
     }
@@ -1316,11 +1359,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 if !model.is_empty() {
                     spans.push(Span::styled(format!("  {model}"), app.styles.dim()));
                 }
-                draw_line(
-                    frame,
-                    rect(text_x, y, avail, 1),
-                    Line::from(spans),
-                );
+                draw_line(frame, rect(text_x, y, avail, 1), Line::from(spans));
                 if let Some(cell) = frame.buffer_mut().cell_mut((status_x as u16, y as u16)) {
                     cell.set_symbol(status_icon(*state, app.spin));
                     cell.set_style(status_style(app, *state));
@@ -1394,9 +1433,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     // vendor icon, gap: the name starts after all of them
                     // (the icon picture sits in its 2 cells); the icon
                     // itself is drawn in the pane's left column below.
-                    let pad = " ".repeat(
-                        (STATUS_COL_W + AVATAR_COLS + ICON_COLS + 2) as usize,
-                    );
+                    let pad = " ".repeat((STATUS_COL_W + AVATAR_COLS + ICON_COLS + 2) as usize);
                     // The model follows the name after two spaces; on a
                     // pane narrower than the content, name and model split
                     // the remaining width and clip.
@@ -1488,7 +1525,8 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     // or, when the last card has subagents, at its last sub row,
                     // which is drawn below via `rule_pending`.
                     let first = card.y as i32;
-                    let ends_here = *last_in_group && !has_visible_subs(&app.agents[*idx].subs, app.show_inactive);
+                    let ends_here = *last_in_group
+                        && !has_visible_subs(&app.agents[*idx].subs, app.show_inactive);
                     let last = if ends_here {
                         card.y as i32
                     } else {
@@ -2273,7 +2311,6 @@ fn status_style(app: &App, s: State) -> Style {
     }
 }
 
-
 /// The earlier-sessions selector: a title, then the earlier sessions in the
 /// selected worktree from the scroll position, at most HIST_VISIBLE, each
 /// labelled by its title or first message. The selected one is marked and
@@ -2298,7 +2335,11 @@ fn history_rows(app: &App, w: i32, room: i32) -> Vec<Line<'static>> {
                     _ => e.id.clone(),
                 };
                 let row = format!("{} {}", if selected { "▸" } else { " " }, text);
-                let style = if selected { app.styles.bold() } else { app.styles.dim() };
+                let style = if selected {
+                    app.styles.bold()
+                } else {
+                    app.styles.dim()
+                };
                 Line::from(Span::styled(clip(&row, w), style))
             }),
     );

@@ -84,9 +84,7 @@ impl From<&Ticket> for StoredTicket {
             cwd: t.cwd.clone(),
             path: t.path.clone(),
             started: t.started.map(|d| d.to_rfc3339()),
-            closed_at: t.closed_at.map(|at| {
-                DateTime::<Utc>::from(at).to_rfc3339()
-            }),
+            closed_at: t.closed_at.map(|at| DateTime::<Utc>::from(at).to_rfc3339()),
         }
     }
 }
@@ -132,7 +130,11 @@ fn path_for(state: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
 /// None when no home is known.
 pub(super) fn default_path() -> Option<PathBuf> {
     if let Some(v) = std::env::var_os("GO_TEAMS_KANBAN_CACHE") {
-        return if v.is_empty() { None } else { Some(PathBuf::from(v)) };
+        return if v.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(v))
+        };
     }
     path_for(
         std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
@@ -168,7 +170,10 @@ pub(super) fn store(path: &std::path::Path, tickets: &[Ticket]) -> std::io::Resu
     .iter()
     .map(StoredTicket::from)
     .collect();
-    let file = CacheFile { version: 1, tickets: stored };
+    let file = CacheFile {
+        version: 1,
+        tickets: stored,
+    };
     let text = serde_json::to_string_pretty(&file)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     if let Some(parent) = path.parent() {
@@ -195,7 +200,11 @@ mod tests {
             cwd: "/app/x".into(),
             path: format!("/{id}.jsonl"),
             status: Status::Closed,
-            started: Some(Utc.with_ymd_and_hms(2026, 12, 30, 1, 2, 3).unwrap().fixed_offset()),
+            started: Some(
+                Utc.with_ymd_and_hms(2026, 12, 30, 1, 2, 3)
+                    .unwrap()
+                    .fixed_offset(),
+            ),
             closed_at: Some(closed_at),
         }
     }
@@ -224,7 +233,11 @@ mod tests {
         let path = dir.path().join(FILE_NAME);
         std::fs::write(&path, "{not json").unwrap();
         assert!(load(&path).is_empty());
-        std::fs::write(&path, r#"{"version":1,"tickets":[{"id":"x","kind":"bogus"}]}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"version":1,"tickets":[{"id":"x","kind":"bogus"}]}"#,
+        )
+        .unwrap();
         assert!(load(&path).is_empty());
     }
 
@@ -234,7 +247,12 @@ mod tests {
         let path = dir.path().join(FILE_NAME);
         let base = SystemTime::UNIX_EPOCH;
         let many: Vec<Ticket> = (0..MAX_TICKETS + 10)
-            .map(|i| ticket(&format!("t{i}"), base + std::time::Duration::from_secs(i as u64)))
+            .map(|i| {
+                ticket(
+                    &format!("t{i}"),
+                    base + std::time::Duration::from_secs(i as u64),
+                )
+            })
             .collect();
         store(&path, &many).unwrap();
         let loaded = load(&path);

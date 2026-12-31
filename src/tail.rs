@@ -22,7 +22,12 @@ pub struct Tailer {
 
 impl Tailer {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Tailer { path: path.into(), off: 0, id: None, restarted: false }
+        Tailer {
+            path: path.into(),
+            off: 0,
+            id: None,
+            restarted: false,
+        }
     }
 
     /// Whether the last `next` started over at offset 0 because the file was
@@ -58,7 +63,10 @@ impl Tailer {
             return Ok(Vec::new());
         };
         self.off += end as u64 + 1;
-        Ok(buf[..end].split(|&b| b == b'\n').map(<[u8]>::to_vec).collect())
+        Ok(buf[..end]
+            .split(|&b| b == b'\n')
+            .map(<[u8]>::to_vec)
+            .collect())
     }
 }
 
@@ -73,7 +81,11 @@ mod tests {
     use std::io::Write as _;
 
     fn append(path: &std::path::Path, s: &str) {
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
         f.write_all(s.as_bytes()).unwrap();
     }
 

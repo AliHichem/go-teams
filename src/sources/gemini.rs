@@ -47,7 +47,10 @@ pub struct Gemini {
 
 impl Gemini {
     pub fn new(proc_root: impl Into<PathBuf>, home: impl Into<PathBuf>) -> Self {
-        Gemini { proc_root: proc_root.into(), home: home.into() }
+        Gemini {
+            proc_root: proc_root.into(),
+            home: home.into(),
+        }
     }
 
     fn tmp_root(&self) -> PathBuf {
@@ -87,7 +90,12 @@ impl Source for Gemini {
                     c.to_string_lossy().into_owned()
                 })
                 .unwrap_or_default();
-            out.push(Discovered { kind: Kind::Gemini, pid: p.pid, cwd: p.cwd, path });
+            out.push(Discovered {
+                kind: Kind::Gemini,
+                pid: p.pid,
+                cwd: p.cwd,
+                path,
+            });
         }
         Ok(out)
     }
@@ -115,8 +123,12 @@ impl Source for Gemini {
     fn subagent_paths(&self, parents: &[String]) -> HashMap<String, Vec<String>> {
         let mut out = HashMap::new();
         for parent in parents {
-            let Some(id) = header_session_id(Path::new(parent)) else { continue };
-            let Some(dir) = Path::new(parent).parent() else { continue };
+            let Some(id) = header_session_id(Path::new(parent)) else {
+                continue;
+            };
+            let Some(dir) = Path::new(parent).parent() else {
+                continue;
+            };
             let mut subs: Vec<String> = chat_files(&dir.join(&id))
                 .into_iter()
                 .map(|p| p.to_string_lossy().into_owned())
@@ -163,8 +175,10 @@ impl Gemini {
         }
         if let Ok(raw) = fs::read(self.home.join("projects.json")) {
             if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
-                if let Some(name) =
-                    v.get("projects").and_then(|p| p.get(cwd)).and_then(Value::as_str)
+                if let Some(name) = v
+                    .get("projects")
+                    .and_then(|p| p.get(cwd))
+                    .and_then(Value::as_str)
                 {
                     out.push(root.join(name));
                 }
@@ -190,9 +204,8 @@ fn is_gemini(args: &[String]) -> bool {
     args.iter().any(|a| {
         matches!(base(a), "gemini" | "gemini.js")
             && (a.split('/').any(|seg| seg == "gemini-cli")
-                || fs::canonicalize(a).is_ok_and(|p| {
-                    p.components().any(|c| c.as_os_str() == "gemini-cli")
-                }))
+                || fs::canonicalize(a)
+                    .is_ok_and(|p| p.components().any(|c| c.as_os_str() == "gemini-cli")))
     })
 }
 
@@ -213,7 +226,9 @@ fn modified(p: &Path) -> SystemTime {
 /// Chat files directly in `dir` (subagent subdirectories excluded),
 /// unsorted.
 fn chat_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
     rd.flatten()
         .map(|e| e.path())
         .filter(|p| {
@@ -251,7 +266,10 @@ fn extract_session_id(bytes: &[u8]) -> Option<String> {
 /// carries it last; anything else falls back to the stem's first eight
 /// characters.
 fn short_id(p: &Path) -> String {
-    let stem = p.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = p
+        .file_stem()
+        .map(|x| x.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let last = stem.rsplit('-').next().unwrap_or(&stem);
     if stem.starts_with("session-") && last.len() == 8 {
         last.to_string()
@@ -357,10 +375,15 @@ fn parse_chat(bytes: &[u8], path: &Path) -> Option<(Value, Vec<Value>)> {
         if line.iter().all(|b| b.is_ascii_whitespace()) {
             continue;
         }
-        let Ok(rec) = serde_json::from_slice::<Value>(line) else { continue };
+        let Ok(rec) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
         any = true;
         if let Some(id) = rec.get("$rewindTo").and_then(Value::as_str) {
-            match messages.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(id)) {
+            match messages
+                .iter()
+                .position(|m| m.get("id").and_then(Value::as_str) == Some(id))
+            {
                 Some(at) => messages.truncate(at),
                 None => messages.clear(),
             }
@@ -399,7 +422,10 @@ fn merge(dst: &mut Value, src: &Value) {
 fn upsert(messages: &mut Vec<Value>, msg: Value) {
     let id = msg.get("id").and_then(Value::as_str).map(str::to_string);
     if let Some(id) = &id {
-        if let Some(at) = messages.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+        if let Some(at) = messages
+            .iter()
+            .position(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
             messages[at] = msg;
             return;
         }
@@ -419,7 +445,9 @@ fn apply_patch(messages: &mut Vec<Value>, patch: &Value) {
         targets.extend(updates.iter());
     }
     for t in targets {
-        let Some(id) = t.get("id").and_then(Value::as_str) else { continue };
+        let Some(id) = t.get("id").and_then(Value::as_str) else {
+            continue;
+        };
         let Some(m) = messages
             .iter_mut()
             .find(|m| m.get("id").and_then(Value::as_str) == Some(id))
@@ -441,7 +469,11 @@ fn apply_patch(messages: &mut Vec<Value>, patch: &Value) {
         }
     }
     if let Some(order) = patch.get("orderIds").and_then(Value::as_array) {
-        let ids: Vec<String> = order.iter().filter_map(Value::as_str).map(str::to_string).collect();
+        let ids: Vec<String> = order
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
         messages.sort_by_key(|m| {
             let id = m.get("id").and_then(Value::as_str).unwrap_or_default();
             ids.iter().position(|o| o == id).unwrap_or(usize::MAX)
@@ -476,7 +508,10 @@ fn fold(header: &Value, messages: &[Value], path: &Path) -> (State, Vec<Record>)
                     continue;
                 }
                 let role = if tool_result { "toolResult" } else { "user" };
-                st.last = Turn { role: role.to_string(), tool_calls: false };
+                st.last = Turn {
+                    role: role.to_string(),
+                    tool_calls: false,
+                };
                 push_record(&mut records, ts, role, text);
             }
             Some("gemini") => {
@@ -495,7 +530,10 @@ fn fold(header: &Value, messages: &[Value], path: &Path) -> (State, Vec<Record>)
                         }
                     }
                 }
-                st.last = Turn { role: "assistant".to_string(), tool_calls };
+                st.last = Turn {
+                    role: "assistant".to_string(),
+                    tool_calls,
+                };
                 push_record(&mut records, ts, "assistant", text);
             }
             _ => {}
@@ -504,9 +542,18 @@ fn fold(header: &Value, messages: &[Value], path: &Path) -> (State, Vec<Record>)
     (st, records)
 }
 
-fn push_record(records: &mut Vec<Record>, time: Option<DateTime<FixedOffset>>, role: &str, text: String) {
+fn push_record(
+    records: &mut Vec<Record>,
+    time: Option<DateTime<FixedOffset>>,
+    role: &str,
+    text: String,
+) {
     if !text.trim().is_empty() {
-        records.push(Record { time, role: role.to_string(), text });
+        records.push(Record {
+            time,
+            role: role.to_string(),
+            text,
+        });
     }
 }
 
@@ -515,11 +562,15 @@ fn push_record(records: &mut Vec<Record>, time: Option<DateTime<FixedOffset>>, r
 /// file name's last segment) matches the parent id's first eight
 /// characters. Empty when no such file exists.
 fn parent_chat_path(path: &Path) -> String {
-    let Some(parent_dir) = path.parent() else { return String::new() };
+    let Some(parent_dir) = path.parent() else {
+        return String::new();
+    };
     let Some(parent_id) = parent_dir.file_name().and_then(|x| x.to_str()) else {
         return String::new();
     };
-    let Some(chats) = parent_dir.parent() else { return String::new() };
+    let Some(chats) = parent_dir.parent() else {
+        return String::new();
+    };
     let short = &parent_id[..parent_id.len().min(8)];
     chat_files(chats)
         .into_iter()
@@ -634,15 +685,36 @@ mod tests {
         let path = dir.path().join("session-2026-12-27T08-59-18773b34.jsonl");
         let mut f = fs::File::create(&path).unwrap();
         line(&mut f, HEADER);
-        line(&mut f, r#"{"$set":{"messages":[{"id":"m0","timestamp":"2026-12-27T08:59:28.108Z","type":"user","content":[{"text":"<session_context>\nsetup</session_context>"}]}]}}"#);
-        line(&mut f, r#"{"id":"m1","timestamp":"2026-12-27T08:59:30Z","type":"info","content":"Update successful!"}"#);
-        line(&mut f, r#"{"id":"m2","timestamp":"2026-12-27T08:59:31Z","type":"user","content":[{"text":"hi"}]}"#);
+        line(
+            &mut f,
+            r#"{"$set":{"messages":[{"id":"m0","timestamp":"2026-12-27T08:59:28.108Z","type":"user","content":[{"text":"<session_context>\nsetup</session_context>"}]}]}}"#,
+        );
+        line(
+            &mut f,
+            r#"{"id":"m1","timestamp":"2026-12-27T08:59:30Z","type":"info","content":"Update successful!"}"#,
+        );
+        line(
+            &mut f,
+            r#"{"id":"m2","timestamp":"2026-12-27T08:59:31Z","type":"user","content":[{"text":"hi"}]}"#,
+        );
         // First form of the assistant turn: no text yet, no tool calls.
-        line(&mut f, r#"{"id":"m3","timestamp":"2026-12-27T08:59:32Z","type":"gemini","content":"","thoughts":[],"tokens":{"input":10,"output":5,"cached":2,"thoughts":0,"tool":0,"total":17},"model":"gemini-x"}"#);
+        line(
+            &mut f,
+            r#"{"id":"m3","timestamp":"2026-12-27T08:59:32Z","type":"gemini","content":"","thoughts":[],"tokens":{"input":10,"output":5,"cached":2,"thoughts":0,"tool":0,"total":17},"model":"gemini-x"}"#,
+        );
         // Upsert of the same id adds the tool call and repeats the tokens.
-        line(&mut f, r#"{"id":"m3","timestamp":"2026-12-27T08:59:32Z","type":"gemini","content":"","thoughts":[],"tokens":{"input":10,"output":5,"cached":2,"thoughts":0,"tool":0,"total":17},"model":"gemini-x","toolCalls":[{"id":"c1","name":"read_file"}]}"#);
-        line(&mut f, r#"{"id":"m4","timestamp":"2026-12-27T08:59:33Z","type":"user","content":[{"functionResponse":{"id":"c1","name":"read_file","response":{"output":"file body"}}}]}"#);
-        line(&mut f, r#"{"id":"m5","timestamp":"2026-12-27T08:59:40Z","type":"gemini","content":"done","thoughts":[],"tokens":{"total":3},"model":"gemini-x"}"#);
+        line(
+            &mut f,
+            r#"{"id":"m3","timestamp":"2026-12-27T08:59:32Z","type":"gemini","content":"","thoughts":[],"tokens":{"input":10,"output":5,"cached":2,"thoughts":0,"tool":0,"total":17},"model":"gemini-x","toolCalls":[{"id":"c1","name":"read_file"}]}"#,
+        );
+        line(
+            &mut f,
+            r#"{"id":"m4","timestamp":"2026-12-27T08:59:33Z","type":"user","content":[{"functionResponse":{"id":"c1","name":"read_file","response":{"output":"file body"}}}]}"#,
+        );
+        line(
+            &mut f,
+            r#"{"id":"m5","timestamp":"2026-12-27T08:59:40Z","type":"gemini","content":"done","thoughts":[],"tokens":{"total":3},"model":"gemini-x"}"#,
+        );
         drop(f);
 
         let s = source(dir.path()).load(&path).unwrap();
@@ -650,8 +722,19 @@ mod tests {
         assert_eq!(s.model, "gemini-x");
         assert_eq!(s.model_tokens["gemini-x"], 20);
         assert_eq!(s.model_msgs["gemini-x"], 2);
-        let got: Vec<(&str, &str)> = s.records.iter().map(|r| (r.role.as_str(), r.text.as_str())).collect();
-        assert_eq!(got, [("user", "hi"), ("toolResult", "file body"), ("assistant", "done")]);
+        let got: Vec<(&str, &str)> = s
+            .records
+            .iter()
+            .map(|r| (r.role.as_str(), r.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("user", "hi"),
+                ("toolResult", "file body"),
+                ("assistant", "done")
+            ]
+        );
         assert_eq!(s.last.role, "assistant");
         assert!(!s.last.tool_calls);
         assert!(s.started.is_some());
@@ -669,8 +752,14 @@ mod tests {
 
         // An upsert changing emitted text is a restart with the full list.
         let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
-        line(&mut f, r#"{"id":"m1","type":"user","content":[{"text":"one edited"}]}"#);
-        line(&mut f, r#"{"id":"m2","type":"gemini","content":"reply","model":"gemini-x"}"#);
+        line(
+            &mut f,
+            r#"{"id":"m1","type":"user","content":[{"text":"one edited"}]}"#,
+        );
+        line(
+            &mut f,
+            r#"{"id":"m2","type":"gemini","content":"reply","model":"gemini-x"}"#,
+        );
         drop(f);
         let delta = r.read_new().unwrap();
         assert!(r.restarted());
@@ -717,12 +806,19 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         let new = chat(dir.path(), "x", "session-2026-12-27T09-00-22222222.jsonl");
         // A subagent chat beside them is not a top-level candidate.
-        let subdir = dir.path().join("tmp/x/chats/aaaaaaaa-0000-0000-0000-000000000000");
+        let subdir = dir
+            .path()
+            .join("tmp/x/chats/aaaaaaaa-0000-0000-0000-000000000000");
         fs::create_dir_all(&subdir).unwrap();
         fs::write(subdir.join("sub.jsonl"), "{}\n").unwrap();
 
         let proc = dir.path().join("proc");
-        fake_gemini(&proc, 100, "/app/x", b"node\0/home/u/@google/gemini-cli/bundle/gemini.js\0");
+        fake_gemini(
+            &proc,
+            100,
+            "/app/x",
+            b"node\0/home/u/@google/gemini-cli/bundle/gemini.js\0",
+        );
         fake_gemini(&proc, 200, "/app/x", b"gemini\0");
         fake_gemini(&proc, 300, "/app/nowhere", b"gemini\0");
         fake_gemini(&proc, 400, "/app/x", b"unrelated\0");
@@ -741,9 +837,23 @@ mod tests {
         project(dir.path(), "x", "/app/x");
         chat(dir.path(), "x", "session-2026-12-27T09-00-22222222.jsonl");
         let proc = dir.path().join("proc");
-        fake_gemini(&proc, 100, "/app/x", b"node\0/home/u/@google/gemini-cli/bundle/gemini.js\0");
-        fake_gemini(&proc, 101, "/app/x", b"node\0--max-old-space-size=15968\0/home/u/@google/gemini-cli/bundle/gemini.js\0");
-        fs::write(proc.join("101/stat"), "101 (node) S 100 101 101 0 -1 4194304").unwrap();
+        fake_gemini(
+            &proc,
+            100,
+            "/app/x",
+            b"node\0/home/u/@google/gemini-cli/bundle/gemini.js\0",
+        );
+        fake_gemini(
+            &proc,
+            101,
+            "/app/x",
+            b"node\0--max-old-space-size=15968\0/home/u/@google/gemini-cli/bundle/gemini.js\0",
+        );
+        fs::write(
+            proc.join("101/stat"),
+            "101 (node) S 100 101 101 0 -1 4194304",
+        )
+        .unwrap();
 
         let got = source(dir.path()).scan().unwrap();
         assert_eq!(got.len(), 1);
@@ -764,7 +874,10 @@ mod tests {
         assert_eq!(got[0].path, a.to_string_lossy());
         assert_eq!(got[0].id, "aaaaaaaa");
         let started = got[0].started.expect("start from file name");
-        assert_eq!(started.format("%Y-%m-%dT%H:%M:%SZ").to_string(), "2026-03-12T11:29:00Z");
+        assert_eq!(
+            started.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "2026-03-12T11:29:00Z"
+        );
         assert!(source(dir.path()).earlier("/app/missing", "").is_empty());
     }
 
@@ -786,7 +899,10 @@ mod tests {
         let src = source(dir.path());
         let got = src.subagent_paths(&[parent.to_string_lossy().into_owned()]);
         let parent_s = parent.to_string_lossy();
-        assert_eq!(got[parent_s.as_ref()], vec![sub.to_string_lossy().into_owned()]);
+        assert_eq!(
+            got[parent_s.as_ref()],
+            vec![sub.to_string_lossy().into_owned()]
+        );
 
         let s = src.load(&sub).unwrap();
         assert_eq!(s.parent_session, parent.to_string_lossy());

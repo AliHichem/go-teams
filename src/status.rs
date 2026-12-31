@@ -56,7 +56,10 @@ mod tests {
     use super::*;
 
     fn turn(role: &str, tool_calls: bool) -> Turn {
-        Turn { role: role.into(), tool_calls }
+        Turn {
+            role: role.into(),
+            tool_calls,
+        }
     }
 
     #[test]
@@ -64,9 +67,18 @@ mod tests {
         let now = SystemTime::now();
         let fresh = Some(now);
         assert_eq!(classify(&turn("user", false), fresh, now), State::Working);
-        assert_eq!(classify(&turn("toolResult", false), fresh, now), State::Working);
-        assert_eq!(classify(&turn("assistant", true), fresh, now), State::Working);
-        assert_eq!(classify(&turn("assistant", false), fresh, now), State::Waiting);
+        assert_eq!(
+            classify(&turn("toolResult", false), fresh, now),
+            State::Working
+        );
+        assert_eq!(
+            classify(&turn("assistant", true), fresh, now),
+            State::Working
+        );
+        assert_eq!(
+            classify(&turn("assistant", false), fresh, now),
+            State::Waiting
+        );
     }
 
     #[test]

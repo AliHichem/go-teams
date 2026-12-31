@@ -147,8 +147,17 @@ fn assign_names(agents: &mut [Agent]) {
 /// transcript only joins the tree when its header's `parentSession` names
 /// the transcript it hangs under, so `changes.jsonl` logs stay out. Cycles
 /// cannot form because a subagent's path lives under its parent's stem.
-pub fn tree(root: &Session, sessions: &std::collections::HashMap<String, Session>, now: SystemTime) -> Vec<Sub> {
-    fn build(path: &str, sessions: &std::collections::HashMap<String, Session>, now: SystemTime, seen: &mut std::collections::HashSet<String>) -> Vec<Sub> {
+pub fn tree(
+    root: &Session,
+    sessions: &std::collections::HashMap<String, Session>,
+    now: SystemTime,
+) -> Vec<Sub> {
+    fn build(
+        path: &str,
+        sessions: &std::collections::HashMap<String, Session>,
+        now: SystemTime,
+        seen: &mut std::collections::HashSet<String>,
+    ) -> Vec<Sub> {
         let children: Vec<String> = sessions
             .keys()
             .filter(|p| sessions[*p].parent_session == path && seen.insert((*p).clone()))
@@ -268,7 +277,10 @@ mod tests {
     fn tree_links_only_by_parent_header() {
         let root = session("/s/root.jsonl", "", false);
         let mut map = std::collections::HashMap::new();
-        map.insert("/s/root/A.jsonl".into(), session("/s/root/A.jsonl", "/s/root.jsonl", true));
+        map.insert(
+            "/s/root/A.jsonl".into(),
+            session("/s/root/A.jsonl", "/s/root.jsonl", true),
+        );
         map.insert(
             "/s/root/B.jsonl".into(),
             session("/s/root/B.jsonl", "/s/root.jsonl", false),

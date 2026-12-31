@@ -166,7 +166,11 @@ pub struct Reader<P: Parser> {
 
 impl<P: Parser> Reader<P> {
     pub fn new(path: impl Into<std::path::PathBuf>, parser: P) -> Self {
-        Reader { st: State::default(), p: parser, t: Tailer::new(path) }
+        Reader {
+            st: State::default(),
+            p: parser,
+            t: Tailer::new(path),
+        }
     }
 }
 

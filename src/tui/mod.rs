@@ -526,7 +526,11 @@ impl App {
     pub fn load_cache(&mut self) {
         if let Some(p) = &self.cache_path {
             let loaded = cache::load(p);
-            self.closed = loaded.iter().filter(|t| !t.key.is_empty()).cloned().collect();
+            self.closed = loaded
+                .iter()
+                .filter(|t| !t.key.is_empty())
+                .cloned()
+                .collect();
             self.seeded = loaded.into_iter().filter(|t| t.key.is_empty()).collect();
         }
     }
@@ -536,8 +540,12 @@ impl App {
     /// the board.
     fn save_cache(&self) {
         if let Some(p) = &self.cache_path {
-            let all: Vec<kanban::Ticket> =
-                self.closed.iter().chain(self.seeded.iter()).cloned().collect();
+            let all: Vec<kanban::Ticket> = self
+                .closed
+                .iter()
+                .chain(self.seeded.iter())
+                .cloned()
+                .collect();
             let _ = cache::store(p, &all);
         }
     }
@@ -602,7 +610,12 @@ impl App {
             }
             seen.push((ag.kind, ag.cwd.clone()));
             let project = kanban::project_of(ag);
-            for e in self.feed.earlier(ag.kind, &ag.cwd, "").into_iter().take(kanban::EARLIER_PER_WORKTREE) {
+            for e in self
+                .feed
+                .earlier(ag.kind, &ag.cwd, "")
+                .into_iter()
+                .take(kanban::EARLIER_PER_WORKTREE)
+            {
                 let mut t = kanban::Ticket::from_earlier(ag.kind, &ag.cwd, &project, &e);
                 if let Some(label) = self.labels.get(&e.path) {
                     if !label.is_empty() {
@@ -655,9 +668,16 @@ impl App {
     /// Loads the selected closed ticket's display label once, when its
     /// card is first selected (labels read the whole transcript).
     fn ensure_kanban_label(&mut self) {
-        let Some(id) = self.kanban_sel.clone() else { return };
-        let Some(t) = self.tickets.iter().find(|t| t.id == id) else { return };
-        if t.status != kanban::Status::Closed || t.path.is_empty() || self.labels.contains_key(&t.path) {
+        let Some(id) = self.kanban_sel.clone() else {
+            return;
+        };
+        let Some(t) = self.tickets.iter().find(|t| t.id == id) else {
+            return;
+        };
+        if t.status != kanban::Status::Closed
+            || t.path.is_empty()
+            || self.labels.contains_key(&t.path)
+        {
             return;
         }
         let (kind, path) = (t.kind, t.path.clone());
@@ -723,7 +743,12 @@ impl App {
             show: bool,
         ) {
             for s in subs {
-                if show || matches!(s.state, crate::status::State::Working | crate::status::State::Waiting) {
+                if show
+                    || matches!(
+                        s.state,
+                        crate::status::State::Working | crate::status::State::Waiting
+                    )
+                {
                     out.push((agent, Some(s.session.path.clone())));
                 }
                 push(out, agent, &s.subs, show);
@@ -796,7 +821,9 @@ impl App {
         }
         let plain = key.modifiers.is_empty();
         // `{` and `}` are Shift chords on many layouts, so only Ctrl/Alt exclude them.
-        let typed = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let typed = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
             KeyCode::Char('{') if typed => self.tab = self.tab.prev(),
             KeyCode::Char('}') if typed => self.tab = self.tab.next(),
@@ -886,12 +913,11 @@ impl App {
     /// columns keeping the row (clamped). Selection is by ticket identity.
     fn kanban_move(&mut self, dc: isize, dr: isize) {
         let cols = kanban::columns(&self.tickets);
-        let cur = self
-            .kanban_sel
-            .as_deref()
-            .and_then(|id| cols.iter().enumerate().find_map(|(c, col)| {
-                col.iter().position(|t| t.id == id).map(|r| (c, r))
-            }));
+        let cur = self.kanban_sel.as_deref().and_then(|id| {
+            cols.iter()
+                .enumerate()
+                .find_map(|(c, col)| col.iter().position(|t| t.id == id).map(|r| (c, r)))
+        });
         let Some((col, row)) = cur else {
             self.kanban_sel = self.tickets.first().map(|t| t.id.clone());
             return;
@@ -913,8 +939,12 @@ impl App {
     /// Opens the selected ticket in the Conversation tab: a live ticket
     /// selects its agent; a closed one loads its transcript.
     fn open_ticket(&mut self) {
-        let Some(id) = self.kanban_sel.clone() else { return };
-        let Some(t) = self.tickets.iter().find(|t| t.id == id).cloned() else { return };
+        let Some(id) = self.kanban_sel.clone() else {
+            return;
+        };
+        let Some(t) = self.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
         if !t.key.is_empty() {
             if let Some(i) = self.agents.iter().position(|a| a.key == t.key) {
                 self.sel = i;
@@ -1132,9 +1162,8 @@ fn order_agents(agents: Vec<Agent>) -> Vec<Agent> {
         .filter(|ag| ag.is_master())
         .filter_map(|ag| ag.master())
         .collect();
-    let under_master = |ag: &Agent| {
-        !ag.is_master() && ag.master().is_some_and(|m| masters.contains(m))
-    };
+    let under_master =
+        |ag: &Agent| !ag.is_master() && ag.master().is_some_and(|m| masters.contains(m));
     let mut order: Vec<usize> = Vec::with_capacity(agents.len());
     let mut carried: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for (idx, ag) in agents.iter().enumerate() {
@@ -1190,8 +1219,8 @@ fn clamp(i: isize, n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::{Record, Session};
     use crate::status::State;
+    use crate::transcript::{Record, Session};
     use chrono::{TimeZone, Utc};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
@@ -1281,7 +1310,10 @@ mod tests {
             .iter()
             .map(|a| a.key.clone())
             .collect();
-        assert_eq!(again, keys.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            again,
+            keys.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+        );
         // Down walks the pane top to bottom.
         let mut app = App::new(test_feed(), false);
         app.agents = ordered;
@@ -1351,7 +1383,10 @@ mod tests {
     #[test]
     fn timeline_lanes_get_vendor_icons_too() {
         let mut app = board_app();
-        let t = Utc.with_ymd_and_hms(2026, 12, 24, 0, 1, 0).unwrap().fixed_offset();
+        let t = Utc
+            .with_ymd_and_hms(2026, 12, 24, 0, 1, 0)
+            .unwrap()
+            .fixed_offset();
         for ag in &mut app.agents {
             ag.session.records = std::rc::Rc::new(vec![Record {
                 time: Some(t),
@@ -1706,13 +1741,20 @@ mod tests {
         let pane_w = lines[0].chars().position(|c| c == '╭').unwrap();
         let rule_col = pane_w - 1;
         let stats = lines.iter().position(|l| l.contains("STATS")).unwrap();
-        let rule_at = |lines: &[String]| {
-            (2..stats).any(|r| lines[r].chars().nth(rule_col) == Some('│'))
-        };
+        let rule_at =
+            |lines: &[String]| (2..stats).any(|r| lines[r].chars().nth(rule_col) == Some('│'));
         assert!(!rule_at(&lines), "rule drawn although the cards fit");
 
         app.agents = (0..30)
-            .map(|i| agent(&format!("A{i}"), &format!("k{i}"), i, "/app/x/a", State::Idle))
+            .map(|i| {
+                agent(
+                    &format!("A{i}"),
+                    &format!("k{i}"),
+                    i,
+                    "/app/x/a",
+                    State::Idle,
+                )
+            })
             .collect();
         let lines = render(&mut app, 120, 40);
         assert!(rule_at(&lines), "no rule while the cards scroll");
@@ -1743,15 +1785,18 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains('○')), "no idle icon");
         app.spin = 3;
         let lines = render(&mut app, 120, 40);
-        assert!(lines.iter().any(|l| l.contains('⢿')), "spinner did not advance");
+        assert!(
+            lines.iter().any(|l| l.contains('⢿')),
+            "spinner did not advance"
+        );
         assert!(
             !lines.iter().any(|l| l.contains('⣾')),
             "stale spinner frame drawn"
         );
         assert!(
-            !lines.iter().any(|l| l.contains("WORKING")
-                || l.contains("WAITING")
-                || l.contains("IDLE")),
+            !lines
+                .iter()
+                .any(|l| l.contains("WORKING") || l.contains("WAITING") || l.contains("IDLE")),
             "state text still drawn"
         );
     }
@@ -1772,10 +1817,16 @@ mod tests {
             rec("assistant", "done"),
         ]);
         let hidden = render(&mut app, 120, 40);
-        assert!(!hidden.iter().any(|l| l.contains("TOOLOUT")), "tool result shown while hidden");
+        assert!(
+            !hidden.iter().any(|l| l.contains("TOOLOUT")),
+            "tool result shown while hidden"
+        );
         app.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
         let shown = render(&mut app, 120, 40);
-        assert!(shown.iter().any(|l| l.contains("TOOLOUT")), "tool result hidden after t");
+        assert!(
+            shown.iter().any(|l| l.contains("TOOLOUT")),
+            "tool result hidden after t"
+        );
     }
 
     #[test]
@@ -1787,11 +1838,8 @@ mod tests {
             role: role.into(),
             text: "x".into(),
         };
-        app.agents[0].session.records = std::rc::Rc::new(vec![
-            rec("user"),
-            rec("toolResult"),
-            rec("assistant"),
-        ]);
+        app.agents[0].session.records =
+            std::rc::Rc::new(vec![rec("user"), rec("toolResult"), rec("assistant")]);
         app.tab = SessionTab::Conversation;
         app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
         // Up with tools hidden skips the tool result between the two messages.
@@ -1943,7 +1991,10 @@ mod tests {
             app.agents.push(ag);
         }
         let buf = render_buffer(&mut app, 120, 40);
-        assert!(thumb_on(&buf, pane_col - 1, 1, 30), "no agents thumb on overflow");
+        assert!(
+            thumb_on(&buf, pane_col - 1, 1, 30),
+            "no agents thumb on overflow"
+        );
         assert!(thumb_on(&buf, 119, 15, 30), "no timeline thumb on overflow");
 
         // A long conversation overflows the chat pane (right border col 119).
@@ -2290,15 +2341,25 @@ mod tests {
             // mveek model: indexed hues are kept, the cell gains DIM.
             // Dimmed = a timeline fill cell carries DIM; undimmed = a fill
             // cell of the sender colour without DIM.
-            let dimmed = (0..40u16).flat_map(|y| (0..120u16).map(move |x| (x, y))).any(|(x, y)| {
-                buf.cell((x, y))
-                    .is_some_and(|c| c.modifier.contains(Modifier::DIM) && matches!(c.style().bg, Some(Indexed(i)) if i == want))
-            });
+            let dimmed = (0..40u16)
+                .flat_map(|y| (0..120u16).map(move |x| (x, y)))
+                .any(|(x, y)| {
+                    buf.cell((x, y)).is_some_and(|c| {
+                        c.modifier.contains(Modifier::DIM)
+                            && matches!(c.style().bg, Some(Indexed(i)) if i == want)
+                    })
+                });
             dimmed
         };
-        assert!(is_dimmed_fill(&mut app), "timeline fill not dimmed (hue lost?) while Agents focused");
+        assert!(
+            is_dimmed_fill(&mut app),
+            "timeline fill not dimmed (hue lost?) while Agents focused"
+        );
         app.focus = Focus::Timeline;
-        assert!(!is_dimmed_fill(&mut app), "timeline fill dimmed while Timeline focused");
+        assert!(
+            !is_dimmed_fill(&mut app),
+            "timeline fill dimmed while Timeline focused"
+        );
     }
 
     #[test]
@@ -2448,11 +2509,15 @@ mod tests {
         // Regression: the board used to scope to the selected agent's
         // project, so a working agent elsewhere (psmem) never appeared.
         let mut app = board_app();
-        app.agents.push(agent("psmem", "s4", 4, "/app/contrib/psmem", State::Working));
+        app.agents.push(agent(
+            "psmem",
+            "s4",
+            4,
+            "/app/contrib/psmem",
+            State::Working,
+        ));
         app.rebuild_tickets();
-        let by_status = |s: kanban::Status| {
-            app.tickets.iter().filter(|t| t.status == s).count()
-        };
+        let by_status = |s: kanban::Status| app.tickets.iter().filter(|t| t.status == s).count();
         assert_eq!(app.tickets.len(), 3);
         assert_eq!(by_status(kanban::Status::Open), 1);
         assert_eq!(by_status(kanban::Status::Pending), 2);
@@ -2469,7 +2534,10 @@ mod tests {
         let lines = render(&mut app, 150, 40);
         let text = lines.join("\n");
         assert!(text.contains("Kanban"), "no Kanban tab pill:\n{text}");
-        assert!(text.contains("Conversation"), "no Conversation tab pill:\n{text}");
+        assert!(
+            text.contains("Conversation"),
+            "no Conversation tab pill:\n{text}"
+        );
         assert!(text.contains("OPEN [1]"), "no OPEN column:\n{text}");
         assert!(text.contains("PENDING [2]"), "no PENDING column:\n{text}");
         assert!(text.contains("CLOSED [0]"), "no CLOSED column:\n{text}");
@@ -2495,7 +2563,10 @@ mod tests {
         // icon at the right of its row — no kind text, no initials chip.
         assert!(text.contains('╭'), "no card border:\n{text}");
         assert!(text.contains("↑ mveek"), "no project eyebrow:\n{text}");
-        assert!(!text.contains(" omp "), "kind shown as text, not icon:\n{text}");
+        assert!(
+            !text.contains(" omp "),
+            "kind shown as text, not icon:\n{text}"
+        );
         assert!(text.contains("muse-ember"), "no model name:\n{text}");
         assert!(!text.contains(" RM "), "initials chip still drawn:\n{text}");
         let pill_row = line_of(&lines, "muse-ember").expect("pill row");
@@ -2591,7 +2662,12 @@ mod tests {
         assert!(app.closed.is_empty());
         // An idle agent (s3) never held a ticket: exiting leaves none.
         let mut app = board_app();
-        let without_idle: Vec<Agent> = app.agents.iter().filter(|a| a.key != "s3").cloned().collect();
+        let without_idle: Vec<Agent> = app
+            .agents
+            .iter()
+            .filter(|a| a.key != "s3")
+            .cloned()
+            .collect();
         app.note_gone(&without_idle, true, now);
         app.agents = without_idle.clone();
         app.note_gone(&without_idle, true, now);
@@ -2637,7 +2713,11 @@ mod tests {
             crate::source::Kind::Omp,
             "/app/x/mveek",
             "/app/x/mveek",
-            &Earlier { path: "/t/old.jsonl".into(), started: None, id: "old".into() },
+            &Earlier {
+                path: "/t/old.jsonl".into(),
+                started: None,
+                id: "old".into(),
+            },
         )];
         app.seed_cache();
         assert_eq!(app.seeded.len(), 1);
@@ -2668,12 +2748,19 @@ mod tests {
             crate::source::Kind::Omp,
             "/app/x",
             "/app/x",
-            &Earlier { path: path.to_string_lossy().into_owned(), started: None, id: "e9".into() },
+            &Earlier {
+                path: path.to_string_lossy().into_owned(),
+                started: None,
+                id: "e9".into(),
+            },
         )];
         assert_eq!(app.tickets[0].title, "e9");
         app.ensure_kanban_labels();
         assert_eq!(app.tickets[0].title, "fix the pager");
-        assert_eq!(app.labels.get(path.to_str().unwrap()).map(String::as_str), Some("fix the pager"));
+        assert_eq!(
+            app.labels.get(path.to_str().unwrap()).map(String::as_str),
+            Some("fix the pager")
+        );
     }
 
     #[test]

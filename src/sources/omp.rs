@@ -128,7 +128,12 @@ fn scan(proc_root: &Path, term_dir: &Path) -> io::Result<Vec<Discovered>> {
             continue;
         }
         let path = transcript_path(&p.dir, term_dir, &p.args);
-        out.push(Discovered { kind: Kind::Omp, pid: p.pid, cwd: p.cwd, path });
+        out.push(Discovered {
+            kind: Kind::Omp,
+            pid: p.pid,
+            cwd: p.cwd,
+            path,
+        });
     }
     Ok(out)
 }
@@ -324,7 +329,10 @@ impl Parser for OmpParser {
                 }
                 let (text, tools) = message_body(m.content.as_ref());
                 if matches!(role.as_str(), "user" | "assistant" | "toolResult") {
-                    st.last = crate::transcript::Turn { role: role.clone(), tool_calls: tools };
+                    st.last = crate::transcript::Turn {
+                        role: role.clone(),
+                        tool_calls: tools,
+                    };
                 }
                 append_record(out, ts, role, text);
             }
@@ -396,7 +404,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");
         let mut f = std::fs::File::create(&path).unwrap();
-        writeln!(f, r#"{{"type":"session","id":"s1","cwd":"/app/x","timestamp":"2026-12-24T00:00:00Z"}}"#).unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"session","id":"s1","cwd":"/app/x","timestamp":"2026-12-24T00:00:00Z"}}"#
+        )
+        .unwrap();
         writeln!(f, r#"{{"type":"message","message":{{"role":"user","content":"hi","timestamp":"2026-12-24T00:01:00Z"}}}}"#).unwrap();
         writeln!(f, r#"{{"type":"message","message":{{"role":"assistant","model":"claude-haiku-5-5","provider":"opencode-go","content":[{{"type":"text","text":"hello"}}],"timestamp":"2026-12-24T00:02:00Z"}}}}"#).unwrap();
         writeln!(f, r#"{{"type":"message","message":{{"role":"assistant","model":"claude-haiku-5-5","provider":"opencode-go","content":[{{"type":"text","text":"again"}}],"usage":{{"input":10,"output":32,"totalTokens":42}},"timestamp":"2026-12-24T00:03:00Z"}}}}"#).unwrap();
@@ -445,15 +457,40 @@ mod tests {
     fn scan_finds_sessions_with_restore_paths() {
         let root = tempfile::tempdir().unwrap();
         let omp = "/home/agent/.local/share/omp";
-        fake_proc(root.path(), 237760, &[omp, "--restore", "/s/david/a.jsonl"], "/app/david");
-        fake_proc(root.path(), 109020, &[omp, "--restore=/s/mveek/b.jsonl"], "/app/mveek");
+        fake_proc(
+            root.path(),
+            237760,
+            &[omp, "--restore", "/s/david/a.jsonl"],
+            "/app/david",
+        );
+        fake_proc(
+            root.path(),
+            109020,
+            &[omp, "--restore=/s/mveek/b.jsonl"],
+            "/app/mveek",
+        );
         fake_proc(root.path(), 239518, &["omp"], "/app/jon");
         fake_proc(root.path(), 240000, &["omp", "__omp_worker"], "/app/worker");
         let got = scan(root.path(), Path::new("")).unwrap();
         let want = vec![
-            Discovered { kind: Kind::Omp, pid: 109020, cwd: "/app/mveek".into(), path: "/s/mveek/b.jsonl".into() },
-            Discovered { kind: Kind::Omp, pid: 237760, cwd: "/app/david".into(), path: "/s/david/a.jsonl".into() },
-            Discovered { kind: Kind::Omp, pid: 239518, cwd: "/app/jon".into(), path: String::new() },
+            Discovered {
+                kind: Kind::Omp,
+                pid: 109020,
+                cwd: "/app/mveek".into(),
+                path: "/s/mveek/b.jsonl".into(),
+            },
+            Discovered {
+                kind: Kind::Omp,
+                pid: 237760,
+                cwd: "/app/david".into(),
+                path: "/s/david/a.jsonl".into(),
+            },
+            Discovered {
+                kind: Kind::Omp,
+                pid: 239518,
+                cwd: "/app/jon".into(),
+                path: String::new(),
+            },
         ];
         assert_eq!(got, want);
     }

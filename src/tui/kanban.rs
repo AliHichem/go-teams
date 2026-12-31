@@ -127,12 +127,7 @@ impl Ticket {
 
     /// A Closed ticket backfilled from an earlier session. The title is
     /// the session-id stub until `App` loads the real label on selection.
-    pub(super) fn from_earlier(
-        kind: Kind,
-        cwd: &str,
-        project: &str,
-        e: &Earlier,
-    ) -> Ticket {
+    pub(super) fn from_earlier(kind: Kind, cwd: &str, project: &str, e: &Earlier) -> Ticket {
         Ticket {
             id: identity(kind, &e.path, &e.id),
             key: String::new(),
@@ -156,11 +151,7 @@ impl Ticket {
 /// ticket already has, any live agent key a tombstone carries, and
 /// capping Closed at [`CLOSED_PER_PROJECT`] per project. An `Idle`
 /// agent has no active task and carries no ticket until it works.
-pub(super) fn build_all(
-    live: &[Agent],
-    tombstones: &[Ticket],
-    earlier: &[Ticket],
-) -> Vec<Ticket> {
+pub(super) fn build_all(live: &[Agent], tombstones: &[Ticket], earlier: &[Ticket]) -> Vec<Ticket> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<Ticket> = Vec::new();
     for ag in live {
@@ -275,24 +266,39 @@ mod tests {
                 Kind::Omp,
                 "/app/mveek",
                 "/app/mveek",
-                &Earlier { path: "/t/live.jsonl".into(), started: None, id: "live".into() },
+                &Earlier {
+                    path: "/t/live.jsonl".into(),
+                    started: None,
+                    id: "live".into(),
+                },
             ),
             Ticket::from_earlier(
                 Kind::Omp,
                 "/app/mveek",
                 "/app/mveek",
-                &Earlier { path: "/t/gone.jsonl".into(), started: None, id: "gone".into() },
+                &Earlier {
+                    path: "/t/gone.jsonl".into(),
+                    started: None,
+                    id: "gone".into(),
+                },
             ),
             Ticket::from_earlier(
                 Kind::Omp,
                 "/app/mveek",
                 "/app/mveek",
-                &Earlier { path: "/t/old.jsonl".into(), started: None, id: "old".into() },
+                &Earlier {
+                    path: "/t/old.jsonl".into(),
+                    started: None,
+                    id: "old".into(),
+                },
             ),
         ];
         let board = build_all(&live, std::slice::from_ref(&tomb), &earlier);
         let ids: Vec<&str> = board.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["omp:/t/live.jsonl", "omp:/t/gone.jsonl", "omp:/t/old.jsonl"]);
+        assert_eq!(
+            ids,
+            ["omp:/t/live.jsonl", "omp:/t/gone.jsonl", "omp:/t/old.jsonl"]
+        );
         assert_eq!(board[1].closed_at, Some(now));
         assert_eq!(board[2].title, "old");
         // A tombstone for a revived agent (same key live again) drops out.
@@ -305,7 +311,12 @@ mod tests {
     #[test]
     fn build_all_includes_every_project_and_caps_each() {
         // Live agents from two projects both appear.
-        let mut other = agent("other", "/app/contrib/psmem", State::Working, "/t/other.jsonl");
+        let mut other = agent(
+            "other",
+            "/app/contrib/psmem",
+            State::Working,
+            "/t/other.jsonl",
+        );
         other.checkout = Some(Checkout {
             top: "/app/contrib/psmem".into(),
             main: "/app/contrib/psmem".into(),
@@ -320,8 +331,16 @@ mod tests {
 
         // Closed caps apply per project, not globally.
         let tomb = |i: usize, main: &str| {
-            let mut ag = agent(&format!("{main}-{i}"), main, State::Idle, &format!("/t/{main}-{i}.jsonl"));
-            ag.checkout = Some(Checkout { top: main.into(), main: main.into() });
+            let mut ag = agent(
+                &format!("{main}-{i}"),
+                main,
+                State::Idle,
+                &format!("/t/{main}-{i}.jsonl"),
+            );
+            ag.checkout = Some(Checkout {
+                top: main.into(),
+                main: main.into(),
+            });
             Ticket::tombstone(&ag, SystemTime::UNIX_EPOCH)
         };
         let mut tombstones: Vec<Ticket> = (0..CLOSED_PER_PROJECT + 5)

@@ -316,17 +316,32 @@ mod tests {
 
     #[test]
     fn window_variables_survive_a_term_override() {
-        assert!(kitty_enabled(env(&[("TERM", "xterm-256color"), ("KITTY_WINDOW_ID", "1")])));
-        assert!(kitty_enabled(env(&[("TERM", "xterm-256color"), ("GHOSTTY_RESOURCES_DIR", "/x")])));
+        assert!(kitty_enabled(env(&[
+            ("TERM", "xterm-256color"),
+            ("KITTY_WINDOW_ID", "1")
+        ])));
+        assert!(kitty_enabled(env(&[
+            ("TERM", "xterm-256color"),
+            ("GHOSTTY_RESOURCES_DIR", "/x")
+        ])));
         assert!(kitty_enabled(env(&[("TERM", "xterm-kitty")])));
         assert!(kitty_enabled(env(&[("TERM_PROGRAM", "ghostty")])));
     }
 
     #[test]
     fn tmux_and_screen_disable_detection_unless_forced() {
-        assert!(!kitty_enabled(env(&[("TERM", "xterm-kitty"), ("TMUX", "1")])));
-        assert!(!kitty_enabled(env(&[("TERM", "xterm-kitty"), ("STY", "1")])));
-        assert!(kitty_enabled(env(&[("GO_TEAMS_IMAGES", "kitty"), ("TMUX", "1")])));
+        assert!(!kitty_enabled(env(&[
+            ("TERM", "xterm-kitty"),
+            ("TMUX", "1")
+        ])));
+        assert!(!kitty_enabled(env(&[
+            ("TERM", "xterm-kitty"),
+            ("STY", "1")
+        ])));
+        assert!(kitty_enabled(env(&[
+            ("GO_TEAMS_IMAGES", "kitty"),
+            ("TMUX", "1")
+        ])));
         assert!(!kitty_enabled(env(&[("TERM", "xterm-256color")])));
     }
 
@@ -354,7 +369,10 @@ mod tests {
         assert_eq!(kitty_answer(b"\x1b_Gi=7577;OK\x1b\\"), Some(true));
         assert_eq!(kitty_answer(b"noise\x1b_Gi=7577;OK\x1b\\more"), Some(true));
         assert_eq!(kitty_answer(b"\x1b_Ga=q,i=7577;OK\x1b\\"), Some(true));
-        assert_eq!(kitty_answer(b"\x1b_Gi=7577;ENOTSUPPORTED\x1b\\"), Some(false));
+        assert_eq!(
+            kitty_answer(b"\x1b_Gi=7577;ENOTSUPPORTED\x1b\\"),
+            Some(false)
+        );
         assert_eq!(kitty_answer(b"\x1b_Gi=7578;OK\x1b\\"), None);
         assert_eq!(kitty_answer(b"\x1b_Gi=7577;OK"), None);
         assert_eq!(kitty_answer(b""), None);

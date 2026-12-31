@@ -36,7 +36,13 @@ pub fn generate(kind: Kind, id: u32) -> Avatar {
         Kind::Cursor => cursor_rgba(),
         Kind::OpenCode => opencode_rgba(),
     };
-    Avatar { name: name(kind), id, width: SIZE, height: SIZE, rgba }
+    Avatar {
+        name: name(kind),
+        id,
+        width: SIZE,
+        height: SIZE,
+        rgba,
+    }
 }
 
 const CLAUDE_BRAND: [u8; 3] = [0xD9, 0x77, 0x57];
@@ -167,9 +173,19 @@ fn gemini_rgba() -> Vec<u8> {
                 let y = (j as f64 + 0.5) / scale;
                 let t = ((x + y) / 48.0).clamp(0.0, 1.0);
                 let (t0, c0, t1, c1) = if t < 0.5 {
-                    (GEMINI_STOPS[0].0, GEMINI_STOPS[0].1, GEMINI_STOPS[1].0, GEMINI_STOPS[1].1)
+                    (
+                        GEMINI_STOPS[0].0,
+                        GEMINI_STOPS[0].1,
+                        GEMINI_STOPS[1].0,
+                        GEMINI_STOPS[1].1,
+                    )
                 } else {
-                    (GEMINI_STOPS[1].0, GEMINI_STOPS[1].1, GEMINI_STOPS[2].0, GEMINI_STOPS[2].1)
+                    (
+                        GEMINI_STOPS[1].0,
+                        GEMINI_STOPS[1].1,
+                        GEMINI_STOPS[2].0,
+                        GEMINI_STOPS[2].1,
+                    )
                 };
                 let f = ((t - t0) / (t1 - t0)) as f32;
                 let k = ((j * SIZE + i) * 4) as usize;
@@ -224,9 +240,19 @@ fn omp_rgba() -> Vec<u8> {
 fn gradient(x: f64, y: f64) -> [u8; 3] {
     let t = ((x + y) / 128.0).clamp(0.0, 1.0);
     let (t0, c0, t1, c1) = if t < 0.5 {
-        (OMP_STOPS[0].0, OMP_STOPS[0].1, OMP_STOPS[1].0, OMP_STOPS[1].1)
+        (
+            OMP_STOPS[0].0,
+            OMP_STOPS[0].1,
+            OMP_STOPS[1].0,
+            OMP_STOPS[1].1,
+        )
     } else {
-        (OMP_STOPS[1].0, OMP_STOPS[1].1, OMP_STOPS[2].0, OMP_STOPS[2].1)
+        (
+            OMP_STOPS[1].0,
+            OMP_STOPS[1].1,
+            OMP_STOPS[2].0,
+            OMP_STOPS[2].1,
+        )
     };
     let f = ((t - t0) / (t1 - t0)) as f32;
     let mut out = [0u8; 3];
@@ -286,7 +312,9 @@ fn flatten(d: &str) -> Vec<((f64, f64), (f64, f64))> {
         }
         let from = *i;
         while *i < b.len() && (b[*i].is_ascii_digit() || matches!(b[*i], b'.' | b'-' | b'+')) {
-            if (*i > from && matches!(b[*i], b'-' | b'+')) || (b[*i] == b'.' && b[from..*i].contains(&b'.')) {
+            if (*i > from && matches!(b[*i], b'-' | b'+'))
+                || (b[*i] == b'.' && b[from..*i].contains(&b'.'))
+            {
                 break;
             }
             *i += 1;
@@ -351,8 +379,14 @@ fn flatten(d: &str) -> Vec<((f64, f64), (f64, f64))> {
                     let t = s as f64 / 12.0;
                     let u = 1.0 - t;
                     let pt = (
-                        u * u * u * pos.0 + 3.0 * u * u * t * c1.0 + 3.0 * u * t * t * c2.0 + t * t * t * end.0,
-                        u * u * u * pos.1 + 3.0 * u * u * t * c1.1 + 3.0 * u * t * t * c2.1 + t * t * t * end.1,
+                        u * u * u * pos.0
+                            + 3.0 * u * u * t * c1.0
+                            + 3.0 * u * t * t * c2.0
+                            + t * t * t * end.0,
+                        u * u * u * pos.1
+                            + 3.0 * u * u * t * c1.1
+                            + 3.0 * u * t * t * c2.1
+                            + t * t * t * end.1,
                     );
                     edges.push((pos, pt));
                     pos = pt;
@@ -429,7 +463,8 @@ fn flatten(d: &str) -> Vec<((f64, f64), (f64, f64))> {
                     }
                     let num_c = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
                     let den_c = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
-                    let coef = (num_c.max(0.0) / den_c).sqrt() * if large != sweep { 1.0 } else { -1.0 };
+                    let coef =
+                        (num_c.max(0.0) / den_c).sqrt() * if large != sweep { 1.0 } else { -1.0 };
                     let cxp = coef * rx * y1p / ry;
                     let cyp = coef * -ry * x1p / rx;
                     let cx = cos_p * cxp - sin_p * cyp + (pos.0 + end.0) / 2.0;
@@ -446,7 +481,12 @@ fn flatten(d: &str) -> Vec<((f64, f64), (f64, f64))> {
                         }
                     };
                     let th1 = angle(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry);
-                    let mut dth = angle((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+                    let mut dth = angle(
+                        (x1p - cxp) / rx,
+                        (y1p - cyp) / ry,
+                        (-x1p - cxp) / rx,
+                        (-y1p - cyp) / ry,
+                    );
                     while dth < 0.0 {
                         dth += std::f64::consts::TAU;
                     }
@@ -456,7 +496,8 @@ fn flatten(d: &str) -> Vec<((f64, f64), (f64, f64))> {
                     if !sweep && dth > 0.0 {
                         dth -= std::f64::consts::TAU;
                     }
-                    let steps = ((dth.abs() / (std::f64::consts::PI / 24.0)).ceil() as usize).clamp(2, 48);
+                    let steps =
+                        ((dth.abs() / (std::f64::consts::PI / 24.0)).ceil() as usize).clamp(2, 48);
                     for s in 1..=steps {
                         let th = th1 + dth * s as f64 / steps as f64;
                         let pt = (
@@ -495,7 +536,10 @@ mod tests {
         // Centre is fully filled, near the gradient's purple midpoint.
         let c = pic.pixel(24, 24);
         assert_eq!(c[3], 255);
-        assert!(c[0].abs_diff(0x9B) <= 2 && c[1].abs_diff(0x72) <= 2 && c[2].abs_diff(0xCB) <= 2, "center pixel {c:?}");
+        assert!(
+            c[0].abs_diff(0x9B) <= 2 && c[1].abs_diff(0x72) <= 2 && c[2].abs_diff(0xCB) <= 2,
+            "center pixel {c:?}"
+        );
         assert_eq!(pic.pixel(0, 0)[3], 0);
         assert_eq!(pic.pixel(47, 0)[3], 0);
         assert_eq!(pic.pixel(0, 47)[3], 0);
@@ -551,10 +595,25 @@ mod tests {
         use ratatui::layout::Rect;
         use ratatui::widgets::Widget;
         let pic = generate(Kind::OpenCode, 1);
-        let placement = Placement { name: pic.name.clone(), col: 0, row: 0, cols: 2, rows: 1 };
-        let area = Rect { x: 0, y: 0, width: 4, height: 2 };
+        let placement = Placement {
+            name: pic.name.clone(),
+            col: 0,
+            row: 0,
+            cols: 2,
+            rows: 1,
+        };
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 2,
+        };
         let mut buf = Buffer::empty(area);
-        HalfBlocks { placements: &[placement], pics: &[pic] }.render(area, &mut buf);
+        HalfBlocks {
+            placements: &[placement],
+            pics: &[pic],
+        }
+        .render(area, &mut buf);
         // Not four corner points (a hollow square): both cells are filled
         // block cells. The frame's centre is empty, so neither cell is a
         // plain space.

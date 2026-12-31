@@ -41,7 +41,12 @@ impl Avatar {
         let x = x.min(self.width.saturating_sub(1));
         let y = y.min(self.height.saturating_sub(1));
         let i = ((y * self.width + x) * 4) as usize;
-        [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2], self.rgba[i + 3]]
+        [
+            self.rgba[i],
+            self.rgba[i + 1],
+            self.rgba[i + 2],
+            self.rgba[i + 3],
+        ]
     }
 }
 
@@ -260,8 +265,13 @@ fn seeded_spec(rng: &mut Rng) -> Spec {
         _ => Topper::None,
     };
     let eyes = [Eyes::Closed, Eyes::BigWhite, Eyes::Chevrons, Eyes::Dots][rng.below(4) as usize];
-    let mouth = [Mouth::Cat, Mouth::Teeth, Mouth::Smile, Mouth::Frown, Mouth::Zigzag]
-        [rng.below(5) as usize];
+    let mouth = [
+        Mouth::Cat,
+        Mouth::Teeth,
+        Mouth::Smile,
+        Mouth::Frown,
+        Mouth::Zigzag,
+    ][rng.below(5) as usize];
     Spec {
         bg,
         body,
@@ -303,7 +313,8 @@ fn seg_dist(px: f64, py: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
 }
 
 fn on_polyline(px: f64, py: f64, pts: &[(f64, f64)], half_width: f64) -> bool {
-    pts.windows(2).any(|w| seg_dist(px, py, w[0], w[1]) <= half_width)
+    pts.windows(2)
+        .any(|w| seg_dist(px, py, w[0], w[1]) <= half_width)
 }
 
 /// Points along an elliptical arc from `a0` to `a1` degrees (y grows down).
@@ -339,11 +350,19 @@ pub fn generate(name: &str, id: u32) -> Avatar {
         }
         Eyes::Chevrons => {
             dark_strokes.push((
-                vec![(cx - 30.0, eye_y - 8.0), (cx - 12.0, eye_y), (cx - 30.0, eye_y + 8.0)],
+                vec![
+                    (cx - 30.0, eye_y - 8.0),
+                    (cx - 12.0, eye_y),
+                    (cx - 30.0, eye_y + 8.0),
+                ],
                 3.5,
             ));
             dark_strokes.push((
-                vec![(cx + 30.0, eye_y - 8.0), (cx + 12.0, eye_y), (cx + 30.0, eye_y + 8.0)],
+                vec![
+                    (cx + 30.0, eye_y - 8.0),
+                    (cx + 12.0, eye_y),
+                    (cx + 30.0, eye_y + 8.0),
+                ],
                 3.5,
             ));
         }
@@ -362,7 +381,12 @@ pub fn generate(name: &str, id: u32) -> Avatar {
         }
         Mouth::Zigzag => {
             let pts = (0..=6)
-                .map(|i| (cx - 18.0 + 6.0 * i as f64, mouth_y + if i % 2 == 0 { 0.0 } else { 5.0 }))
+                .map(|i| {
+                    (
+                        cx - 18.0 + 6.0 * i as f64,
+                        mouth_y + if i % 2 == 0 { 0.0 } else { 5.0 },
+                    )
+                })
                 .collect();
             light_strokes.push((pts, 2.5));
         }
@@ -372,7 +396,12 @@ pub fn generate(name: &str, id: u32) -> Avatar {
     if spec.zigzag && spec.mouth != Mouth::Zigzag {
         let zy = mouth_y + 16.0;
         let pts = (0..=6)
-            .map(|i| (cx - 18.0 + 6.0 * i as f64, zy + if i % 2 == 0 { 0.0 } else { 5.0 }))
+            .map(|i| {
+                (
+                    cx - 18.0 + 6.0 * i as f64,
+                    zy + if i % 2 == 0 { 0.0 } else { 5.0 },
+                )
+            })
             .collect();
         light_strokes.push((pts, 2.5));
     }
@@ -394,9 +423,7 @@ pub fn generate(name: &str, id: u32) -> Avatar {
                 Topper::PointyEars(col) | Topper::Horns(col) => {
                     // Tapered triangles, apex up.
                     let horn = |hcx: f64| {
-                        py >= 2.0
-                            && py <= 42.0
-                            && (px - hcx).abs() <= 3.0 + (py - 2.0) * 0.30
+                        py >= 2.0 && py <= 42.0 && (px - hcx).abs() <= 3.0 + (py - 2.0) * 0.30
                     };
                     if horn(30.0) || horn(98.0) {
                         c = col;
@@ -531,7 +558,13 @@ pub fn round_corners(rgba: &mut [u8], w: u32, h: u32) {
     let r = f64::from(w.min(h)) / 4.0;
     for y in 0..h {
         for x in 0..w {
-            if !inside_rounded(f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(w), f64::from(h), r) {
+            if !inside_rounded(
+                f64::from(x) + 0.5,
+                f64::from(y) + 0.5,
+                f64::from(w),
+                f64::from(h),
+                r,
+            ) {
                 let i = ((y * w + x) * 4) as usize + 3;
                 rgba[i] = 0;
             }
@@ -575,14 +608,7 @@ pub struct Placement {
 /// Turns a pane's slots into absolute placements for a pane whose outer box is
 /// w x h cells at (x0, y0). A picture that does not fit inside the pane's
 /// border is dropped.
-pub fn place(
-    slots: &[Slot],
-    x0: i32,
-    y0: i32,
-    w: i32,
-    h: i32,
-    pics: &[Avatar],
-) -> Vec<Placement> {
+pub fn place(slots: &[Slot], x0: i32, y0: i32, w: i32, h: i32, pics: &[Avatar]) -> Vec<Placement> {
     place_in(slots, x0 + 1, y0 + 1, w - 2, h - 2, pics)
 }
 

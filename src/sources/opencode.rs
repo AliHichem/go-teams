@@ -44,7 +44,10 @@ pub struct OpenCode {
 
 impl OpenCode {
     pub fn new(db: impl Into<PathBuf>, proc_root: impl Into<PathBuf>) -> Self {
-        OpenCode { db: db.into(), proc_root: proc_root.into() }
+        OpenCode {
+            db: db.into(),
+            proc_root: proc_root.into(),
+        }
     }
 
     fn open(&self) -> io::Result<Option<Connection>> {
@@ -225,9 +228,9 @@ impl Source for OpenCode {
             if parent.is_empty() {
                 continue;
             }
-            let mut stmt = match conn.prepare(
-                "SELECT id FROM session_v2 WHERE parent_id = ?1 ORDER BY time_created",
-            ) {
+            let mut stmt = match conn
+                .prepare("SELECT id FROM session_v2 WHERE parent_id = ?1 ORDER BY time_created")
+            {
                 Ok(s) => s,
                 Err(_) => continue,
             };
@@ -258,16 +261,22 @@ struct DbReader {
 
 impl DbReader {
     fn new(db: &Path, session_id: String) -> Self {
-        DbReader { db: db.to_path_buf(), session_id, st: State::default(), conn: None, cursor: 0 }
+        DbReader {
+            db: db.to_path_buf(),
+            session_id,
+            st: State::default(),
+            conn: None,
+            cursor: 0,
+        }
     }
 
     fn conn(&mut self) -> io::Result<&Connection> {
         if self.conn.is_none() {
             self.conn = open_readonly(&self.db)?;
         }
-        self.conn.as_ref().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "opencode database not found")
-        })
+        self.conn
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "opencode database not found"))
     }
 
     /// Refreshes cumulative state from the session row. False when the
@@ -356,7 +365,11 @@ impl MsgTokens {
                 self.input.unwrap_or(0)
                     + self.output.unwrap_or(0)
                     + self.reasoning.unwrap_or(0)
-                    + self.cache.as_ref().map(|c| c.read.unwrap_or(0) + c.write.unwrap_or(0)).unwrap_or(0)
+                    + self
+                        .cache
+                        .as_ref()
+                        .map(|c| c.read.unwrap_or(0) + c.write.unwrap_or(0))
+                        .unwrap_or(0)
             }
         }
     }
@@ -404,9 +417,7 @@ impl TranscriptReader for DbReader {
             let mut collected = Vec::with_capacity(raw.len());
             for (msg_id, seq, created, kind, data) in raw {
                 let mut pst = conn
-                    .prepare(
-                        "SELECT data FROM session_part WHERE message_id = ?1 ORDER BY ordinal",
-                    )
+                    .prepare("SELECT data FROM session_part WHERE message_id = ?1 ORDER BY ordinal")
                     .map_err(db_err)?;
                 let parts: Vec<PartData> = pst
                     .query_map([&msg_id], |r| r.get::<_, String>(0))
@@ -430,7 +441,12 @@ impl TranscriptReader for DbReader {
                 continue;
             };
             if kind == "assistant" {
-                if let Some(model) = m.model.as_ref().map(|mm| mm.id.clone()).filter(|id| !id.is_empty()) {
+                if let Some(model) = m
+                    .model
+                    .as_ref()
+                    .map(|mm| mm.id.clone())
+                    .filter(|id| !id.is_empty())
+                {
                     self.st.model = model.clone();
                     *self.st.model_msgs.entry(model.clone()).or_default() += 1;
                     let tokens = m.tokens.as_ref().map(MsgTokens::total).unwrap_or(0);
@@ -454,14 +470,21 @@ impl TranscriptReader for DbReader {
                     _ => {}
                 }
             }
-            self.st.last = Turn { role: kind.clone(), tool_calls: tools };
+            self.st.last = Turn {
+                role: kind.clone(),
+                tool_calls: tools,
+            };
             // User text is inline in the message row; parts are the fallback.
             let text = match (&kind[..], m.text.as_deref()) {
                 ("user", Some(t)) if !t.trim().is_empty() => t.to_string(),
                 _ => texts.join("\n"),
             };
             if !text.trim().is_empty() {
-                out.push(Record { time: dt(created), role: kind, text });
+                out.push(Record {
+                    time: dt(created),
+                    role: kind,
+                    text,
+                });
             }
         }
         Ok(out)
@@ -499,7 +522,15 @@ mod tests {
         .unwrap();
     }
 
-    fn add_session(conn: &Connection, id: &str, parent: Option<&str>, dir: &str, title: &str, created: i64, updated: i64) {
+    fn add_session(
+        conn: &Connection,
+        id: &str,
+        parent: Option<&str>,
+        dir: &str,
+        title: &str,
+        created: i64,
+        updated: i64,
+    ) {
         conn.execute(
             "INSERT INTO session_v2 VALUES (?1,?2,?3,?4,?5,?6,NULL)",
             rusqlite::params![id, parent, dir, title, created, updated],
@@ -507,14 +538,29 @@ mod tests {
         .unwrap();
     }
 
-    fn add_msg(conn: &Connection, id: &str, sid: &str, kind: &str, seq: i64, t: i64, data: &str, parts: &[&str]) {
+    fn add_msg(
+        conn: &Connection,
+        id: &str,
+        sid: &str,
+        kind: &str,
+        seq: i64,
+        t: i64,
+        data: &str,
+        parts: &[&str],
+    ) {
         conn.execute(
             "INSERT INTO session_message VALUES (?1,?2,?3,?4,?5,?5,?6)",
             rusqlite::params![id, sid, kind, seq, t, data],
         )
         .unwrap();
         for (i, p) in parts.iter().enumerate() {
-            let ptype = if p.contains("\"tool\"") { "tool" } else if p.contains("\"reasoning\"") { "reasoning" } else { "text" };
+            let ptype = if p.contains("\"tool\"") {
+                "tool"
+            } else if p.contains("\"reasoning\"") {
+                "reasoning"
+            } else {
+                "text"
+            };
             conn.execute(
                 "INSERT INTO session_part VALUES (?1,?2,?3,?4,NULL,?5,?5,?6)",
                 rusqlite::params![id, sid, i as i64, ptype, t + i as i64, p],
@@ -529,12 +575,38 @@ mod tests {
         let db = dir.path().join("opencode.db");
         test_db(&db);
         let c = Connection::open(&db).unwrap();
-        add_session(&c, "ses_top", None, "/app/oc", "Top title", 1_700_000_000_000, 1_700_000_100_000);
-        add_msg(&c, "msg_u1", "ses_top", "user", 1, 1_700_000_001_000, r#"{"text":"hi there"}"#, &[]);
+        add_session(
+            &c,
+            "ses_top",
+            None,
+            "/app/oc",
+            "Top title",
+            1_700_000_000_000,
+            1_700_000_100_000,
+        );
         add_msg(
-            &c, "msg_a1", "ses_top", "assistant", 2, 1_700_000_002_000,
+            &c,
+            "msg_u1",
+            "ses_top",
+            "user",
+            1,
+            1_700_000_001_000,
+            r#"{"text":"hi there"}"#,
+            &[],
+        );
+        add_msg(
+            &c,
+            "msg_a1",
+            "ses_top",
+            "assistant",
+            2,
+            1_700_000_002_000,
             r#"{"model":{"id":"m-x"},"tokens":{"input":10,"output":5,"cache":{"read":2,"write":3}}}"#,
-            &[r#"{"type":"reasoning","text":"secret"}"#, r#"{"type":"text","text":"hello"}"#, r#"{"type":"tool","tool":"bash","state":{"status":"running"}}"#],
+            &[
+                r#"{"type":"reasoning","text":"secret"}"#,
+                r#"{"type":"text","text":"hello"}"#,
+                r#"{"type":"tool","tool":"bash","state":{"status":"running"}}"#,
+            ],
         );
         drop(c);
 
@@ -571,10 +643,42 @@ mod tests {
         // Old session in the TUI's cwd (claimed regardless of age), a fresh
         // session elsewhere (window), a stale one in a third cwd (absent),
         // and a child session (never top-level).
-        add_session(&c, "ses_old", None, "/app/oc", "Old", now - 90 * 60_000, now - 90 * 60_000);
-        add_session(&c, "ses_new", None, "/app/other", "New", now - 5_000, now - 4_000);
-        add_session(&c, "ses_stale", None, "/app/stale", "Stale", now - 90 * 60_000, now - 90 * 60_000);
-        add_session(&c, "ses_child", Some("ses_old"), "/app/oc", "Child", now - 80_000, now - 90_000);
+        add_session(
+            &c,
+            "ses_old",
+            None,
+            "/app/oc",
+            "Old",
+            now - 90 * 60_000,
+            now - 90 * 60_000,
+        );
+        add_session(
+            &c,
+            "ses_new",
+            None,
+            "/app/other",
+            "New",
+            now - 5_000,
+            now - 4_000,
+        );
+        add_session(
+            &c,
+            "ses_stale",
+            None,
+            "/app/stale",
+            "Stale",
+            now - 90 * 60_000,
+            now - 90 * 60_000,
+        );
+        add_session(
+            &c,
+            "ses_child",
+            Some("ses_old"),
+            "/app/oc",
+            "Child",
+            now - 80_000,
+            now - 90_000,
+        );
         drop(c);
         let proc = dir.path().join("proc");
         fake_opencode(&proc, 555, "/app/oc");

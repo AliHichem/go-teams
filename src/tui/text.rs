@@ -91,7 +91,12 @@ pub(super) fn wrap(s: &str, limit: i32) -> Vec<String> {
     let mut space = String::new();
     let mut space_w = 0usize;
 
-    let commit_word = |cur: &mut String, cur_w: &mut usize, word: &mut String, word_w: &mut usize, space: &mut String, space_w: &mut usize| {
+    let commit_word = |cur: &mut String,
+                       cur_w: &mut usize,
+                       word: &mut String,
+                       word_w: &mut usize,
+                       space: &mut String,
+                       space_w: &mut usize| {
         if word.is_empty() {
             return;
         }
@@ -114,7 +119,14 @@ pub(super) fn wrap(s: &str, limit: i32) -> Vec<String> {
                 space.clear();
                 space_w = 0;
             }
-            commit_word(&mut cur, &mut cur_w, &mut word, &mut word_w, &mut space, &mut space_w);
+            commit_word(
+                &mut cur,
+                &mut cur_w,
+                &mut word,
+                &mut word_w,
+                &mut space,
+                &mut space_w,
+            );
             lines.push(std::mem::take(&mut cur));
             cur_w = 0;
             space.clear();
@@ -126,13 +138,27 @@ pub(super) fn wrap(s: &str, limit: i32) -> Vec<String> {
             continue;
         }
         if r.is_whitespace() {
-            commit_word(&mut cur, &mut cur_w, &mut word, &mut word_w, &mut space, &mut space_w);
+            commit_word(
+                &mut cur,
+                &mut cur_w,
+                &mut word,
+                &mut word_w,
+                &mut space,
+                &mut space_w,
+            );
             space.push(r);
             space_w += w;
             continue;
         }
         if word_w + w > limit {
-            commit_word(&mut cur, &mut cur_w, &mut word, &mut word_w, &mut space, &mut space_w);
+            commit_word(
+                &mut cur,
+                &mut cur_w,
+                &mut word,
+                &mut word_w,
+                &mut space,
+                &mut space_w,
+            );
         }
         word.push(r);
         word_w += w;
@@ -149,7 +175,14 @@ pub(super) fn wrap(s: &str, limit: i32) -> Vec<String> {
         }
         space.clear();
     }
-    commit_word(&mut cur, &mut cur_w, &mut word, &mut word_w, &mut space, &mut space_w);
+    commit_word(
+        &mut cur,
+        &mut cur_w,
+        &mut word,
+        &mut word_w,
+        &mut space,
+        &mut space_w,
+    );
     lines.push(cur);
     lines
 }
@@ -209,5 +242,4 @@ mod tests {
         assert_ne!(h, 0);
         assert_eq!(fnv1a("jon"), fnv1a("jon"));
     }
-
 }

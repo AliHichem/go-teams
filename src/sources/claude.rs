@@ -38,7 +38,10 @@ pub struct Claude {
 
 impl Claude {
     pub fn new(proc_root: impl Into<PathBuf>, projects_root: impl Into<PathBuf>) -> Self {
-        Claude { proc_root: proc_root.into(), projects_root: projects_root.into() }
+        Claude {
+            proc_root: proc_root.into(),
+            projects_root: projects_root.into(),
+        }
     }
 
     /// Session transcripts in this worktree's slug directories, newest
@@ -99,7 +102,12 @@ impl Source for Claude {
                     c.to_string_lossy().into_owned()
                 })
                 .unwrap_or_default();
-            out.push(Discovered { kind: Kind::Claude, pid: p.pid, cwd: p.cwd, path });
+            out.push(Discovered {
+                kind: Kind::Claude,
+                pid: p.pid,
+                cwd: p.cwd,
+                path,
+            });
         }
         Ok(out)
     }
@@ -206,8 +214,13 @@ struct ClaudeParser;
 
 impl Parser for ClaudeParser {
     fn apply(&mut self, line: &[u8], st: &mut State, out: &mut Vec<Record>) {
-        let Ok(w) = serde_json::from_slice::<Wire>(line) else { return };
-        let ts = w.timestamp.as_deref().and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+        let Ok(w) = serde_json::from_slice::<Wire>(line) else {
+            return;
+        };
+        let ts = w
+            .timestamp
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
         if st.started.is_none() {
             st.started = ts;
         }
@@ -342,11 +355,23 @@ mod tests {
         let path = dir.path().join("s.jsonl");
         let mut f = fs::File::create(&path).unwrap();
         line(&mut f, r#"{"type":"mode","sessionId":"u1"}"#);
-        line(&mut f, r#"{"type":"user","isMeta":true,"cwd":"/app/x","message":{"role":"user","content":"caveat"},"timestamp":"2026-12-24T00:00:00Z"}"#);
-        line(&mut f, r#"{"type":"user","cwd":"/app/x","sessionId":"u1","message":{"role":"user","content":"hi"},"timestamp":"2026-12-24T00:01:00Z"}"#);
-        line(&mut f, r#"{"type":"assistant","message":{"role":"assistant","model":"claude-x","content":[{"type":"thinking","thinking":"secret"},{"type":"text","text":"hello"},{"type":"tool_use","name":"Read"}],"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":2,"cache_creation_input_tokens":3},"timestamp":"2026-12-24T00:02:00Z"}}"#);
+        line(
+            &mut f,
+            r#"{"type":"user","isMeta":true,"cwd":"/app/x","message":{"role":"user","content":"caveat"},"timestamp":"2026-12-24T00:00:00Z"}"#,
+        );
+        line(
+            &mut f,
+            r#"{"type":"user","cwd":"/app/x","sessionId":"u1","message":{"role":"user","content":"hi"},"timestamp":"2026-12-24T00:01:00Z"}"#,
+        );
+        line(
+            &mut f,
+            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-x","content":[{"type":"thinking","thinking":"secret"},{"type":"text","text":"hello"},{"type":"tool_use","name":"Read"}],"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":2,"cache_creation_input_tokens":3},"timestamp":"2026-12-24T00:02:00Z"}}"#,
+        );
         // Sidechain (subagent) records never reach the main conversation.
-        line(&mut f, r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","model":"claude-x","content":"side"},"timestamp":"2026-12-24T00:03:00Z"}"#);
+        line(
+            &mut f,
+            r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","model":"claude-x","content":"side"},"timestamp":"2026-12-24T00:03:00Z"}"#,
+        );
         drop(f);
         let s = source(dir.path()).load(&path).unwrap();
         assert_eq!(s.id, "u1");
@@ -365,7 +390,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");
         let mut f = fs::File::create(&path).unwrap();
-        line(&mut f, r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"file body"}]},"timestamp":"2026-12-24T00:01:00Z"}"#);
+        line(
+            &mut f,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"file body"}]},"timestamp":"2026-12-24T00:01:00Z"}"#,
+        );
         drop(f);
         let s = source(dir.path()).load(&path).unwrap();
         assert_eq!(s.records.len(), 1);

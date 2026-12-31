@@ -42,10 +42,7 @@ impl Feed {
     }
 
     fn source_for(&self, kind: Kind) -> Option<&dyn Source> {
-        self.sources
-            .iter()
-            .find(|s| s.kind() == kind)
-            .map(|s| &**s)
+        self.sources.iter().find(|s| s.kind() == kind).map(|s| &**s)
     }
 
     /// Live sessions seen by the last poll.
@@ -118,7 +115,8 @@ impl Feed {
             live.push(ls);
         }
         self.subs = self.walk_subs(&live, &mut first);
-        self.trs.retain(|k, _| cur.contains_key(k) || self.subs.contains_key(&k.1));
+        self.trs
+            .retain(|k, _| cur.contains_key(k) || self.subs.contains_key(&k.1));
         self.live = stabilize(&prev, live);
         first.map_or(Ok(()), Err)
     }
@@ -151,7 +149,9 @@ impl Feed {
             }
             let mut next: Vec<(Kind, String)> = Vec::new();
             for (kind, parents) in &by_kind {
-                let Some(src) = self.source_for(*kind) else { continue };
+                let Some(src) = self.source_for(*kind) else {
+                    continue;
+                };
                 let candidates = src.subagent_paths(parents);
                 for paths in candidates.into_values() {
                     for path in paths {
@@ -197,7 +197,13 @@ impl Feed {
                 .source_for(kind)
                 .expect("only called with a scanned or listed kind")
                 .reader(path);
-            self.trs.insert(key.clone(), Transcript { reader, recs: Rc::new(Vec::new()) });
+            self.trs.insert(
+                key.clone(),
+                Transcript {
+                    reader,
+                    recs: Rc::new(Vec::new()),
+                },
+            );
         }
         let tr = self.trs.get_mut(&key).expect("inserted above");
         let res = tr.reader.read_new();
@@ -211,10 +217,7 @@ impl Feed {
             }
             Err(e) => Some(e),
         };
-        let s = tr
-            .reader
-            .state()
-            .to_session(path, Rc::clone(&tr.recs));
+        let s = tr.reader.state().to_session(path, Rc::clone(&tr.recs));
         (s, err)
     }
 }
@@ -250,7 +253,6 @@ impl PrevKey {
             }
         }
     }
-
 }
 
 /// Reorders this poll's sessions into the previous poll's relative order
@@ -377,4 +379,3 @@ mod tests {
         assert_eq!(paths(&live), vec![(2, "/x"), (1, "/y")]);
     }
 }
-
