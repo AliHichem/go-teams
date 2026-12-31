@@ -6,6 +6,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-31
+
+### Changed
+
+- Agents pane: the 11-column state badge (`[● WORKING]`) at the right of each card is replaced by a single coloured state icon in one aligned left column (ora's `dots2` braille spinner while working, `●` waiting, `○` idle, `✓` done), freeing the name line for longer names; subagent rows share the column, and a small legend sits at the bottom-right of the hints line.
+- Agents pane is now only as wide as its longest card (min 40 columns, cap unchanged): the model follows the name instead of a fixed right-hand column, and the width that gap used to take goes to the kanban/conversation pane.
+
 ## [1.2.2] - 2026-12-31
 
 ### Changed

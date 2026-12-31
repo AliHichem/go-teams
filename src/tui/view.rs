@@ -26,7 +26,8 @@ use super::icon::{self, ICON_COLS, ICON_ROWS};
 use super::text::{clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap};
 use super::kanban::{self, Status as TicketStatus};
 use super::{
-    App, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_KANBAN, HINTS_STATS, HINTS_TIMELINE,
+    App, AGENTS_MIN_W, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_KANBAN, HINTS_STATS,
+    HINTS_TIMELINE,
     HIST_VISIBLE, SESSION_W, SessionTab, STACK_BELOW,
 };
 use crate::model::Agent;
@@ -59,8 +60,9 @@ const SESSION_ROWS: i32 = 9;
 /// Columns the state icon takes at the left edge of an agent card or sub
 /// row: the one-cell glyph plus its separating space.
 const STATUS_COL_W: i32 = 2;
-/// Width of the model column on agent cards and sub rows.
-const MODEL_COL_W: i32 = 18;
+/// Braille spinner frames for working agents, one cell each: ora's
+/// `dots2` spinner (cli-spinners), full-block braille dots.
+const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 /// Renders the app's current view into `frame` and returns the avatar
 /// placements of the frame.
 pub(super) fn render(app: &App, frame: &mut Frame) -> Vec<Placement> {
@@ -257,11 +259,27 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
         Focus::Timeline => HINTS_TIMELINE,
         Focus::Agents => HINTS_BOARD,
     };
+    // The hints take the bottom line from the left; the state legend
+    // sits at its right end, hints clipping to make room for it.
+    let legend = status_legend(app);
+    let legend_w = display_width(&legend.1) as i32;
+    let hints_w = if legend_w < width {
+        (width - legend_w - 2).max(0)
+    } else {
+        width
+    };
     draw_line(
         frame,
         rect(0, height - 1, width, 1),
-        Line::from(clip(hints, width)),
+        Line::from(clip(hints, hints_w)),
     );
+    if legend_w < width {
+        draw_line(
+            frame,
+            rect(width - legend_w, height - 1, legend_w, 1),
+            legend.0,
+        );
+    }
     placements
 }
 
@@ -725,10 +743,69 @@ fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) {
     }
 }
 
+/// Columns the agents pane needs for the longest name-plus-model row
+/// (cards and sub rows), including the box insets, so the pane can shrink
+/// to its content and hand the rest to the session pane.
+fn agents_need(app: &App) -> i32 {
+    fn sub_need(s: &crate::model::Sub, depth: i32) -> i32 {
+        let model = short_model(&s.model);
+        let reserve = if model.is_empty() {
+            0
+        } else {
+            2 + display_width(&model) as i32
+        };
+        let row = AVATAR_COLS as i32
+            + 3
+            + 2 * depth
+            + MINI_AVATAR_COLS as i32
+            + 1
+            + 2 * depth
+            + display_width(&s.name) as i32
+            + reserve;
+        row.max(
+            s.subs
+                .iter()
+                .map(|c| sub_need(c, depth + 1))
+                .max()
+                .unwrap_or(0),
+        )
+    }
+    let cards = app
+        .agents
+        .iter()
+        .map(|ag| {
+            let model = short_model(&ag.model);
+            let reserve = if model.is_empty() {
+                0
+            } else {
+                2 + display_width(&model) as i32
+            };
+            // 4 columns of grouped-card indent, whether grouped or not.
+            let row = 4
+                + STATUS_COL_W
+                + AVATAR_COLS as i32
+                + ICON_COLS as i32
+                + 2
+                + display_width(&ag.name) as i32
+                + reserve;
+            row.max(
+                ag.subs
+                    .iter()
+                    .map(|s| sub_need(s, 0))
+                    .max()
+                    .unwrap_or(0),
+            )
+        })
+        .max()
+        .unwrap_or(0);
+    2 * BOX_PAD_X as i32 + cards
+}
+
 /// The width and height of the agents pane in a board body h lines tall.
-/// Wide terminals cap it at 40% of the width and AGENTS_W columns; stacked,
-/// it takes its cards' rows, the vertical padding, and at most half of the
-/// body.
+/// Wide terminals cap it at 40% of the width and AGENTS_W columns, shrink
+/// it to the longest card's content (see [`agents_need`]) down to
+/// AGENTS_MIN_W, and hand the rest to the session pane; stacked, it takes
+/// its cards' rows, the vertical padding, and at most half of the body.
 fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
     // Box insets top and bottom, plus the title row.
     const CHROME_H: i32 = 2 * BOX_PAD_Y as i32 + 1;
@@ -753,7 +830,8 @@ fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
         let cards_h = CARD_H * app.agents.len() as i32 + extra + CHROME_H;
         return (width, cards_h.min(h / 2).max(CHROME_H + 1));
     }
-    (AGENTS_W.min(width * 2 / 5), h)
+    let cap = AGENTS_W.min(width * 2 / 5);
+    (agents_need(app).clamp(AGENTS_MIN_W.min(cap), cap), h)
 }
 
 /// Draws the agents pane at (x, y), w x h: the `AGENTS [n]` title on its first
@@ -1085,11 +1163,10 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
             } => {
                 let _ = agent;
                 // Sub rows hang past the parent avatar's right edge, clear
-                // of the worktree rule; the state icon sits at the row's
-                // left edge, then the mini avatar (2x1), then the name.
-                // The model lands on the same absolute column as on the
-                // cards, so one invisible table spans cards and subs.
-                // Blue marks subagents.
+                // of the worktree rule; the state icon sits in the pane's
+                // left column (aligned with the cards), the mini avatar
+                // (2x1) further right, then the name, then the model
+                // right after it. Blue marks subagents.
                 let model = short_model(model);
                 let selected_sub = app
                     .sub_sel
@@ -1102,12 +1179,24 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 } else {
                     app.styles.fg(12)
                 };
-                let status_x = area.x as i32 + AVATAR_COLS as i32 + 3 + 2 * (*depth as i32);
-                let x0 = status_x + STATUS_COL_W;
+                // Every status icon shares the pane's left column, cards
+                // and subs alike; the mini avatar keeps its offset.
+                let status_x = area.x as i32;
+                let x0 = area.x as i32 + AVATAR_COLS as i32 + 3 + 2 * (*depth as i32);
                 let text_x = x0 + MINI_AVATAR_COLS as i32 + 1;
                 let avail = (area.x as i32 + area.width as i32 - text_x).max(0);
-                let right_w = (1 + MODEL_COL_W).min(avail / 2);
-                let name_w = (avail - right_w).max(0);
+                let model_reserve = if model.is_empty() {
+                    0
+                } else {
+                    2 + display_width(&model) as i32
+                };
+                let depth_pad = 2 * (*depth as i32);
+                let right_w = if avail >= depth_pad + display_width(name) as i32 + model_reserve {
+                    model_reserve
+                } else {
+                    model_reserve.min(avail / 2)
+                };
+                let name_w = (avail - right_w - depth_pad).max(0);
                 let name_text = clip(name, name_w);
                 let name_gap = (name_w - display_width(&name_text) as i32).max(0);
                 let mut spans = vec![Span::styled(
@@ -1120,7 +1209,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     style,
                 )];
                 if !model.is_empty() {
-                    spans.push(Span::styled(format!(" {model}"), app.styles.dim()));
+                    spans.push(Span::styled(format!("  {model}"), app.styles.dim()));
                 }
                 draw_line(
                     frame,
@@ -1128,7 +1217,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     Line::from(spans),
                 );
                 if let Some(cell) = frame.buffer_mut().cell_mut((status_x as u16, y as u16)) {
-                    cell.set_symbol(status_icon(*state));
+                    cell.set_symbol(status_icon(*state, app.spin));
                     cell.set_style(status_style(app, *state));
                 }
                 let slot = Slot {
@@ -1196,21 +1285,29 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 );
                 if card.width > 0 {
                     let w = card.width as i32;
-                    // State icon, space, avatar, gap, vendor icon, gap: the
-                    // name starts after all of them (the icon picture sits
-                    // in its 2 cells).
+                    // Space for the status icon column, avatar, gap,
+                    // vendor icon, gap: the name starts after all of them
+                    // (the icon picture sits in its 2 cells); the icon
+                    // itself is drawn in the pane's left column below.
                     let pad = " ".repeat(
                         (STATUS_COL_W + AVATAR_COLS + ICON_COLS + 2) as usize,
                     );
-                    let after_icon =
-                        " ".repeat((AVATAR_COLS + ICON_COLS + 2) as usize);
-                    // Fixed right-hand model column for every card, so the
-                    // invisible table lines up across cards regardless of
-                    // agent name length.
-                    let right_w = (1 + MODEL_COL_W)
-                        .min(((w - pad.len() as i32).max(0)) / 2);
+                    // The model follows the name after two spaces; on a
+                    // pane narrower than the content, name and model split
+                    // the remaining width and clip.
                     let model_text = short_model(&ag.model);
-                    let avail = (w - pad.len() as i32 - right_w).max(0);
+                    let model_reserve = if model_text.is_empty() {
+                        0
+                    } else {
+                        2 + display_width(&model_text) as i32
+                    };
+                    let remaining = (w - pad.len() as i32).max(0);
+                    let right_w = if remaining >= display_width(&ag.name) as i32 + model_reserve {
+                        model_reserve
+                    } else {
+                        model_reserve.min(remaining / 2)
+                    };
+                    let avail = (remaining - right_w).max(0);
                     let name_text = clip(&ag.name, avail);
                     let gap = (avail - display_width(&name_text) as i32).max(0);
                     let title_style = if selected {
@@ -1218,18 +1315,12 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     } else {
                         app.styles.bold()
                     };
-                    let mut name_spans = vec![
-                        Span::styled(
-                            format!("{} ", status_icon(ag.state)),
-                            status_style(app, ag.state),
-                        ),
-                        Span::styled(
-                            format!("{after_icon}{name_text}{}", " ".repeat(gap as usize)),
-                            title_style,
-                        ),
-                    ];
+                    let mut name_spans = vec![Span::styled(
+                        format!("{pad}{name_text}{}", " ".repeat(gap as usize)),
+                        title_style,
+                    )];
                     if !model_text.is_empty() {
-                        name_spans.push(Span::styled(format!(" {model_text}"), app.styles.dim()));
+                        name_spans.push(Span::styled(format!("  {model_text}"), app.styles.dim()));
                     }
                     let name_line = Line::from(name_spans);
                     let dir_line = Line::from(Span::styled(
@@ -1238,6 +1329,12 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     ));
                     let rows = vec![name_line, dir_line];
                     frame.render_widget(Paragraph::new(rows), card);
+                    // The status icon goes in the pane's left column,
+                    // aligned across grouped, ungrouped and sub rows.
+                    if let Some(cell) = frame.buffer_mut().cell_mut((area.x, y as u16)) {
+                        cell.set_symbol(status_icon(ag.state, app.spin));
+                        cell.set_style(status_style(app, ag.state));
+                    }
                     let slot = Slot {
                         name: ag.dir().to_string(),
                         x: 0,
@@ -1834,16 +1931,37 @@ fn cells_to_line(label: String, label_style: Style, cells: Vec<(char, Style)>) -
     Line::from(spans)
 }
 
-/// The session's state as a one-cell icon: filled circle when working,
-/// diamond when waiting, hollow circle when idle, check when done.
-/// Plain geometric glyphs, present in common terminal fonts.
-fn status_icon(s: State) -> &'static str {
+/// The session's state as a one-cell icon: a braille spinner while
+/// working (frame picked by `tick`), filled circle when waiting, hollow
+/// circle when idle, check when done. Plain glyphs, present in common
+/// terminal fonts.
+fn status_icon(s: State, tick: usize) -> &'static str {
     match s {
-        State::Working => "●",
-        State::Waiting => "◆",
+        State::Working => SPINNER[tick % SPINNER.len()],
+        State::Waiting => "●",
         State::Idle => "○",
         State::Done => "✓",
     }
+}
+
+/// The bottom-right state legend: a coloured icon and dim label per
+/// state, the working one following the spinner. Also returns the
+/// plain text so the caller can size and clip around it.
+fn status_legend(app: &App) -> (Line<'static>, String) {
+    let icon = status_icon(State::Working, app.spin);
+    let plain = format!("{icon} working ● waiting ○ idle ✓ done");
+    let dim = app.styles.dim();
+    let line = Line::from(vec![
+        Span::styled(format!("{icon} "), status_style(app, State::Working)),
+        Span::styled("working ", dim),
+        Span::styled("● ", status_style(app, State::Waiting)),
+        Span::styled("waiting ", dim),
+        Span::styled("○ ", status_style(app, State::Idle)),
+        Span::styled("idle ", dim),
+        Span::styled("✓ ", status_style(app, State::Done)),
+        Span::styled("done", dim),
+    ]);
+    (line, plain)
 }
 
 /// Green when working, amber when waiting, grey otherwise.

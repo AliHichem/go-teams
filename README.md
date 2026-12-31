@@ -14,7 +14,7 @@ Read-only terminal UI showing every running [omp](https://github.com/can1357/oh-
 
 The board (no arguments) shows, for each running session:
 
-- an agent card named from its working directory, its state icon at the card's left edge (`●` working / `◆` waiting / `○` idle), short model name, and git checkout (master vs. linked worktree, read from `.git` — never written)
+- an agent card named from its working directory, its state icon in the agents pane's left column, aligned across cards and subagents (ora's `dots2` braille spinner while working / `●` waiting / `○` idle / `✓` done; the bottom-right corner carries the same legend), short model name right after the name, and git checkout (master vs. linked worktree, read from `.git` — never written). The agents pane is only as wide as its longest card, so the session pane (kanban/conversation) gets the rest
 - its subagents as a subtree under the card, each with its own state and model
 - a procedurally generated avatar per agent — rendered with the Kitty graphics protocol on kitty/Ghostty (auto-detected, with a runtime query fallback), otherwise as half-blocks
 - a tabbed session pane: a kanban board across all projects, mirroring the agents pane (Open / Pending / Closed tickets; Closed from agents that finished this run — persisted to a state cache so they survive restarts — and earlier sessions) beside the selected session's conversation as chat bubbles, with an earlier-sessions selector and session details above it

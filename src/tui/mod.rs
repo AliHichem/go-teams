@@ -35,11 +35,18 @@ use avatar::{Avatar, Placement};
 
 /// Time between feed polls.
 pub const POLL_EVERY: Duration = Duration::from_millis(500);
+/// Time between working-spinner frames (ora's `dots2` interval). The
+/// redraw only touches the icon cells; Kitty placement dedups unchanged
+/// picture placements.
+const SPIN_EVERY: Duration = Duration::from_millis(80);
 /// Board panes stack vertically narrower than this, columns.
 const STACK_BELOW: i32 = 100;
 /// Board agents pane width cap, columns. The pane takes 40% of the width,
-/// at most this many columns.
+/// at most this many columns, and only as much of it as the longest
+/// name-plus-model row needs (but at least AGENTS_MIN_W).
 const AGENTS_W: i32 = 96;
+/// Narrowest the wide-layout agents pane gets, columns.
+const AGENTS_MIN_W: i32 = 40;
 /// Board session details pane width cap, columns; also the earlier-sessions selector's.
 const SESSION_W: i32 = 36;
 /// Earlier sessions shown in the selector; the rest scroll.
@@ -200,17 +207,24 @@ fn run_loop(
     kitty: &mut kitty::Writer,
 ) -> io::Result<()> {
     let mut next_poll = Instant::now() + POLL_EVERY;
+    let mut next_spin = Instant::now() + SPIN_EVERY;
     loop {
         if Instant::now() >= next_poll {
             app.refresh();
             next_poll = Instant::now() + POLL_EVERY;
+        }
+        if Instant::now() >= next_spin {
+            app.spin = app.spin.wrapping_add(1);
+            next_spin = Instant::now() + SPIN_EVERY;
         }
         terminal.draw(|frame| app.draw(frame))?;
         // Uploads only pictures not uploaded yet (new agents appear on poll).
         kitty.upload(&app.pics)?;
         kitty.place(&app.placements, &app.pics)?;
 
-        let timeout = next_poll.saturating_duration_since(Instant::now());
+        let timeout = next_poll
+            .min(next_spin)
+            .saturating_duration_since(Instant::now());
         if event::poll(timeout)? {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
@@ -342,6 +356,8 @@ pub struct App {
     /// Whether an agent finishing sends a desktop notification
     /// (`-notify` flag, toggled by `n`); off by default.
     notify: bool,
+    /// Working-spinner frame counter, advanced every SPIN_EVERY.
+    spin: usize,
     /// Generated pictures, cached by dir name; grows as new agents appear.
     pics: Vec<Avatar>,
     id_base: u32,
@@ -382,6 +398,7 @@ impl App {
             show_tools: false,
             show_inactive: false,
             notify,
+            spin: 0,
             pics: Vec::new(),
             id_base: avatar::id_base(),
             kitty: kitty::use_kitty(),
@@ -1525,12 +1542,12 @@ mod tests {
             lines[row + 1]
         );
         assert!(
-            lines[row].contains('◆') && !lines[row].contains("WAITING"),
+            lines[row].contains('●') && !lines[row].contains("WAITING"),
             "state icon not at left of name line: {:?}",
             lines[row]
         );
         assert!(
-            lines[row].find('◆') < lines[row].find("Review jon"),
+            lines[row].find('●') < lines[row].find("Review jon"),
             "state icon not left of the name: {:?}",
             lines[row]
         );
@@ -1640,15 +1657,26 @@ mod tests {
     }
 
     #[test]
-    fn agents_pane_is_wider() {
-        // 40% of the width, capped at AGENTS_W (96).
-        for (w, want) in [(120u16, 48usize), (240u16, 96), (100u16, 40)] {
+    fn agents_pane_sizes_to_content() {
+        // Sized to the longest name-plus-model row (min AGENTS_MIN_W),
+        // capped at 40% of the width and AGENTS_W (96): the session pane
+        // gets whatever the agents pane does not need.
+        let pane_w = |app: &mut App, w: u16| {
+            let lines = render(app, w, 40);
+            lines[0].chars().position(|c| c == '╭').unwrap()
+        };
+        // Short names, no models: the minimum wins at every width.
+        for w in [100u16, 120, 240] {
             let mut app = board_app();
-            let lines = render(&mut app, w, 40);
-            // The session pane's top-left corner sits right after the agents pane.
-            let first = lines[0].chars().position(|c| c == '╭').unwrap();
-            assert_eq!(first, want, "width {w}: agents pane width");
+            assert_eq!(pane_w(&mut app, w), 40, "width {w}: agents pane width");
         }
+        // Long name + model: insets 6 + indent 4 + icon/avatar/vendor 10
+        // + name 22 + model reserve 16 = 58, until the 40% cap bites.
+        let mut app = board_app();
+        app.agents[0].name = "a-very-long-agent-name".into();
+        app.agents[0].model = "opencode-go/muse-ember-1.1".into();
+        assert_eq!(pane_w(&mut app, 240), 58, "wide: agents pane width");
+        assert_eq!(pane_w(&mut app, 120), 48, "120: agents pane width");
     }
 
     #[test]
@@ -1689,11 +1717,19 @@ mod tests {
         assert_eq!(title_fg("Review mveek"), Some(Color::Green));
         assert_ne!(title_fg("Review jon"), Some(Color::Green));
         assert_ne!(title_fg("Review lili"), Some(Color::Green));
-        // State icons are single glyphs at the cards' left edge.
+        // State icons are single glyphs at the cards' left edge; working
+        // spins (frame 0 at rest, advancing with `spin`).
         let lines = render(&mut app, 120, 40);
-        assert!(lines.iter().any(|l| l.contains('●')), "no working icon");
-        assert!(lines.iter().any(|l| l.contains('◆')), "no waiting icon");
+        assert!(lines.iter().any(|l| l.contains('⣾')), "no working spinner");
+        assert!(lines.iter().any(|l| l.contains('●')), "no waiting icon");
         assert!(lines.iter().any(|l| l.contains('○')), "no idle icon");
+        app.spin = 3;
+        let lines = render(&mut app, 120, 40);
+        assert!(lines.iter().any(|l| l.contains('⢿')), "spinner did not advance");
+        assert!(
+            !lines.iter().any(|l| l.contains('⣾')),
+            "stale spinner frame drawn"
+        );
         assert!(
             !lines.iter().any(|l| l.contains("WORKING")
                 || l.contains("WAITING")
@@ -1846,10 +1882,19 @@ mod tests {
             (y0..=y1).any(|y| buf.cell((x, y)).map(|c| c.symbol()) == Some("█"))
         }
         // Nothing overflows with three quiet agents at 120x40: no thumbs on
-        // the agents pane's right border (col 47) or the timeline's (col 119).
+        // the agents pane's right border or the timeline's (col 119). The
+        // agents pane is sized to its content, so its border is wherever
+        // the session pane's corner landed.
         let mut app = board_app();
+        let pane_col = render(&mut app, 120, 40)[0]
+            .chars()
+            .position(|c| c == '╭')
+            .unwrap() as u16;
         let buf = render_buffer(&mut app, 120, 40);
-        assert!(!thumb_on(&buf, 47, 1, 38), "agents thumb without overflow");
+        assert!(
+            !thumb_on(&buf, pane_col - 1, 1, 38),
+            "agents thumb without overflow"
+        );
         assert!(
             !thumb_on(&buf, 119, 28, 38),
             "timeline thumb without overflow"
@@ -1873,7 +1918,7 @@ mod tests {
             app.agents.push(ag);
         }
         let buf = render_buffer(&mut app, 120, 40);
-        assert!(thumb_on(&buf, 47, 1, 30), "no agents thumb on overflow");
+        assert!(thumb_on(&buf, pane_col - 1, 1, 30), "no agents thumb on overflow");
         assert!(thumb_on(&buf, 119, 15, 30), "no timeline thumb on overflow");
 
         // A long conversation overflows the chat pane (right border col 119).
@@ -2004,24 +2049,76 @@ mod tests {
     }
 
     #[test]
-    fn models_align_in_fixed_columns() {
+    fn models_follow_names_on_the_card_line() {
         let mut app = board_app();
         app.agents[0].model = "opencode-go/muse-ember-1.1".into();
         app.agents[1].model = "claude-haiku-5-5".into();
         let lines = render(&mut app, 200, 40);
-        let col_of = |sub: &str| -> Option<usize> {
-            lines.iter().find_map(|l| {
-                let s = l.chars().take(90).collect::<String>();
-                s.find(sub).map(|b| s[..b].chars().count())
-            })
+        // Each model sits two spaces after its agent's name on the same
+        // line (no fixed column, no gap between name and model).
+        for (name, model) in [
+            ("Review mveek", "muse-ember"),
+            ("Review jon", "claude-haiku"),
+        ] {
+            let line = lines
+                .iter()
+                .find(|l| l.contains(name))
+                .unwrap_or_else(|| panic!("{name} card missing"));
+            let at = |s: &str| line.find(s).map(|b| line[..b].chars().count());
+            let (n, m) = (at(name).unwrap(), at(model).expect("model missing"));
+            assert_eq!(
+                m - n,
+                name.chars().count() + 2,
+                "{model} not right after {name}: {line:?}"
+            );
+        }
+        assert!(lines.iter().any(|l| l.contains('⣾')));
+        assert!(lines.iter().any(|l| l.contains('●')));
+    }
+
+    #[test]
+    fn status_icons_share_one_column_and_legend_sits_bottom_right() {
+        use crate::model::Sub;
+        let mut app = board_app();
+        app.agents[0].subs = vec![Sub {
+            name: "HelperSub".into(),
+            state: State::Working,
+            model: String::new(),
+            subs: Vec::new(),
+            session: Session::default(),
+        }];
+        let lines = render(&mut app, 200, 40);
+        // Every status glyph (cards and the sub row) sits in the same
+        // column: the pane's left content column.
+        let col_of = |name: &str, glyph: char| {
+            let line = lines
+                .iter()
+                .find(|l| l.contains(name))
+                .unwrap_or_else(|| panic!("{name} row missing"));
+            line.chars()
+                .position(|c| c == glyph)
+                .unwrap_or_else(|| panic!("{glyph} on {name} row: {line:?}"))
         };
-        // State icons sit at the cards' left edge; models start together
-        // in their fixed column.
-        assert!(col_of("●").is_some());
-        assert!(col_of("◆").is_some());
-        let m0 = col_of("muse-ember").expect("muse model missing");
-        let m1 = col_of("claude-haiku").expect("claude model missing");
-        assert_eq!(m0, m1, "model starts differ: {m0} vs {m1}");
+        let cols = [
+            col_of("Review mveek", '⣾'),
+            col_of("Review jon", '●'),
+            col_of("Review lili", '○'),
+            col_of("HelperSub", '⣾'),
+        ];
+        assert!(
+            cols.windows(2).all(|w| w[0] == w[1]),
+            "status icons not in one column: {cols:?}"
+        );
+        // The legend ends the hints line at the bottom-right corner.
+        let last = lines.last().unwrap();
+        assert!(
+            last.trim_end().ends_with("done") && last.contains("⣾ working"),
+            "no bottom-right legend: {last:?}"
+        );
+        assert!(
+            last.find("⣾ working").unwrap() > 150,
+            "legend not at the right: {last:?}"
+        );
     }
 
     #[test]
