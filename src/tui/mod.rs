@@ -481,6 +481,13 @@ impl App {
             }
         }
         for prev in candidates {
+            // An idle agent never held a ticket, so it leaves none behind
+            // (its transcript still backfills Closed as an earlier session).
+            if prev.state == crate::status::State::Idle {
+                self.gone.remove(&prev.key);
+                self.gone_agents.remove(&prev.key);
+                continue;
+            }
             let misses = self.gone.entry(prev.key.clone()).or_insert(0);
             *misses += 1;
             self.gone_agents.insert(prev.key.clone(), prev.clone());
@@ -606,6 +613,28 @@ impl App {
         self.seed_cache();
     }
 
+    /// Loads one closed ticket's display label (reading its whole
+    /// transcript), caching it and applying it to the board and seeded
+    /// copies. Returns true when a seeded title improved (persist it).
+    fn load_ticket_label(&mut self, id: &str, kind: crate::source::Kind, path: &str) -> bool {
+        let label = self.feed.label(kind, Path::new(path));
+        self.labels.insert(path.to_string(), label.clone());
+        if label.is_empty() {
+            return false;
+        }
+        let mut seeded_changed = false;
+        for t in self.tickets.iter_mut().filter(|t| t.id == id) {
+            t.title = label.clone();
+        }
+        for t in self.seeded.iter_mut().filter(|t| t.id == id) {
+            if t.title != label {
+                t.title = label.clone();
+                seeded_changed = true;
+            }
+        }
+        seeded_changed
+    }
+
     /// Loads the selected closed ticket's display label once, when its
     /// card is first selected (labels read the whole transcript).
     fn ensure_kanban_label(&mut self) {
@@ -615,12 +644,32 @@ impl App {
             return;
         }
         let (kind, path) = (t.kind, t.path.clone());
-        let label = self.feed.label(kind, Path::new(&path));
-        self.labels.insert(path.clone(), label.clone());
-        if !label.is_empty() {
-            if let Some(t) = self.tickets.iter_mut().find(|t| t.id == id) {
-                t.title = label;
-            }
+        if self.load_ticket_label(&id, kind, &path) {
+            self.save_cache();
+        }
+    }
+
+    /// Loads labels for closed cards in board order, a bounded batch per
+    /// draw, so the Closed column fills in real titles instead of raw
+    /// session-id stubs. Each label is read once per path per run.
+    fn ensure_kanban_labels(&mut self) {
+        const BUDGET: usize = 8;
+        let pending: Vec<(String, crate::source::Kind, String)> = self
+            .tickets
+            .iter()
+            .filter(|t| {
+                t.status == kanban::Status::Closed
+                    && !t.path.is_empty()
+                    && !self.labels.contains_key(&t.path)
+            })
+            .map(|t| (t.id.clone(), t.kind, t.path.clone()))
+            .collect();
+        let mut changed = false;
+        for (id, kind, path) in pending.into_iter().take(BUDGET) {
+            changed |= self.load_ticket_label(&id, kind, &path);
+        }
+        if changed {
+            self.save_cache();
         }
     }
 
@@ -971,6 +1020,7 @@ impl App {
     pub fn draw(&mut self, frame: &mut Frame) {
         self.ensure_pics();
         self.ensure_kanban_label();
+        self.ensure_kanban_labels();
         let placements = view::render(self, frame);
         self.placements = placements;
         if !self.kitty {
@@ -2161,10 +2211,12 @@ mod tests {
         let by_status = |s: kanban::Status| {
             app.tickets.iter().filter(|t| t.status == s).count()
         };
-        assert_eq!(app.tickets.len(), 4);
-        assert_eq!(by_status(kanban::Status::Open), 2);
+        assert_eq!(app.tickets.len(), 3);
+        assert_eq!(by_status(kanban::Status::Open), 1);
         assert_eq!(by_status(kanban::Status::Pending), 2);
         assert!(app.tickets.iter().any(|t| t.key == "s4"));
+        // s3 is idle: no active task, no ticket.
+        assert!(app.tickets.iter().all(|t| t.key != "s3"));
     }
 
     #[test]
@@ -2185,16 +2237,17 @@ mod tests {
     fn kanban_arrows_walk_columns_and_enter_opens_the_agent() {
         let mut app = board_app();
         app.tickets = app.agents.iter().map(kanban::Ticket::from_agent).collect();
-        app.kanban_sel = Some(app.tickets[0].id.clone());
+        // s2 is Waiting: the only Open card. s1 Working: Pending.
+        app.kanban_sel = Some(app.tickets[1].id.clone());
         app.focus = Focus::Conversation;
         app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         // Open has one card: Down stays, Right crosses to Pending.
-        assert_eq!(app.kanban_sel.as_deref(), Some(app.tickets[0].id.as_str()));
-        app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         assert_eq!(app.kanban_sel.as_deref(), Some(app.tickets[1].id.as_str()));
+        app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(app.kanban_sel.as_deref(), Some(app.tickets[0].id.as_str()));
         app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(app.tab, SessionTab::Conversation);
-        assert_eq!(app.agents[app.sel].key, "s2");
+        assert_eq!(app.agents[app.sel].key, "s1");
     }
 
     #[test]
@@ -2214,6 +2267,13 @@ mod tests {
         let mut app = board_app();
         app.note_gone(&app.agents[1..].to_vec(), false, now);
         app.note_gone(&app.agents[1..].to_vec(), false, now);
+        assert!(app.closed.is_empty());
+        // An idle agent (s3) never held a ticket: exiting leaves none.
+        let mut app = board_app();
+        let without_idle: Vec<Agent> = app.agents.iter().filter(|a| a.key != "s3").cloned().collect();
+        app.note_gone(&without_idle, true, now);
+        app.agents = without_idle.clone();
+        app.note_gone(&without_idle, true, now);
         assert!(app.closed.is_empty());
     }
 
@@ -2266,6 +2326,33 @@ mod tests {
         assert_eq!(restarted.seeded.len(), 1);
         assert_eq!(restarted.seeded[0].id, "omp:/t/old.jsonl");
         assert!(restarted.closed.is_empty());
+    }
+
+    #[test]
+    fn closed_card_titles_fill_from_transcript_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"session","id":"e9","cwd":"/app/x","timestamp":"2026-12-24T00:00:00Z"}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":"fix the pager","timestamp":"2026-12-24T00:01:00Z"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut app = board_app();
+        app.tickets = vec![kanban::Ticket::from_earlier(
+            crate::source::Kind::Omp,
+            "/app/x",
+            "/app/x",
+            &Earlier { path: path.to_string_lossy().into_owned(), started: None, id: "e9".into() },
+        )];
+        assert_eq!(app.tickets[0].title, "e9");
+        app.ensure_kanban_labels();
+        assert_eq!(app.tickets[0].title, "fix the pager");
+        assert_eq!(app.labels.get(path.to_str().unwrap()).map(String::as_str), Some("fix the pager"));
     }
 
     #[test]

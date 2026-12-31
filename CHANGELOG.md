@@ -6,6 +6,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-31
+
+### Fixed
+
+- Kanban tickets align with agent states: working agents are Pending (in flight), waiting agents are Open (unresolved), and idle agents carry no ticket until they start work.
+- Closed kanban cards load their labels in budgeted batches, so seeded closures show real titles instead of session-id stubs.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added

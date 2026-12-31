@@ -28,9 +28,10 @@ pub(super) const CLOSED_PER_PROJECT: usize = 50;
 /// The board column a ticket sits in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Status {
-    /// Live and `State::Working`.
+    /// Live and `Waiting`: worked, unresolved, now on a person.
     Open,
-    /// Live but not working (`Waiting` or `Idle`): on a person or stale.
+    /// Live and `Working`: in flight, pending completion. (`Idle`
+    /// carries no ticket at all — see [`build_all`].)
     Pending,
     /// Gone: a tombstone or an earlier session.
     Closed,
@@ -50,9 +51,11 @@ impl Status {
 
     fn of(state: State) -> Status {
         match state {
-            State::Working => Status::Open,
+            State::Waiting => Status::Open,
             State::Done => Status::Closed,
-            State::Waiting | State::Idle => Status::Pending,
+            // Idle never becomes a ticket (`build_all` skips it); Pending
+            // is only the unreachable fallback here.
+            State::Working | State::Idle => Status::Pending,
         }
     }
 }
@@ -146,11 +149,13 @@ impl Ticket {
     }
 }
 
-/// The board across all projects, mirroring the agents pane: live
-/// tickets in pane order, then Closed — tombstones (newest `closed_at`
-/// first) followed by earlier sessions — skipping any identity a live
-/// or tombstone ticket already has, any live agent key a tombstone
-/// carries, and capping Closed at [`CLOSED_PER_PROJECT`] per project.
+/// The board across all projects, mirroring the agents pane: tickets
+/// for live agents that have started work (`Working`/`Waiting`) in pane
+/// order, then Closed — tombstones (newest `closed_at` first) followed
+/// by earlier sessions — skipping any identity a live or tombstone
+/// ticket already has, any live agent key a tombstone carries, and
+/// capping Closed at [`CLOSED_PER_PROJECT`] per project. An `Idle`
+/// agent has no active task and carries no ticket until it works.
 pub(super) fn build_all(
     live: &[Agent],
     tombstones: &[Ticket],
@@ -159,6 +164,9 @@ pub(super) fn build_all(
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<Ticket> = Vec::new();
     for ag in live {
+        if ag.state == State::Idle {
+            continue;
+        }
         let t = Ticket::from_agent(ag);
         if seen.insert(t.id.clone()) {
             out.push(t);
@@ -250,10 +258,9 @@ mod tests {
     }
 
     #[test]
-    fn status_maps_working_open_waiting_idle_pending() {
-        assert_eq!(Status::of(State::Working), Status::Open);
-        assert_eq!(Status::of(State::Waiting), Status::Pending);
-        assert_eq!(Status::of(State::Idle), Status::Pending);
+    fn status_maps_working_to_pending_waiting_to_open() {
+        assert_eq!(Status::of(State::Working), Status::Pending);
+        assert_eq!(Status::of(State::Waiting), Status::Open);
         assert_eq!(Status::of(State::Done), Status::Closed);
     }
 
@@ -292,7 +299,7 @@ mod tests {
         let back = vec![agent("gone", "/app/mveek", State::Waiting, "/t/gone.jsonl")];
         let board = build_all(&back, std::slice::from_ref(&tomb), &[]);
         assert_eq!(board.len(), 1);
-        assert_eq!(board[0].status, Status::Pending);
+        assert_eq!(board[0].status, Status::Open);
     }
 
     #[test]
@@ -309,7 +316,7 @@ mod tests {
         ];
         let board = build_all(&live, &[], &[]);
         assert_eq!(board.len(), 2);
-        assert!(board.iter().all(|t| t.status == Status::Open));
+        assert!(board.iter().all(|t| t.status == Status::Pending));
 
         // Closed caps apply per project, not globally.
         let tomb = |i: usize, main: &str| {
