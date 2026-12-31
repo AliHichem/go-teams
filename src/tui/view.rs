@@ -259,27 +259,11 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
         Focus::Timeline => HINTS_TIMELINE,
         Focus::Agents => HINTS_BOARD,
     };
-    // The hints take the bottom line from the left; the state legend
-    // sits at its right end, hints clipping to make room for it.
-    let legend = status_legend(app);
-    let legend_w = display_width(&legend.1) as i32;
-    let hints_w = if legend_w < width {
-        (width - legend_w - 2).max(0)
-    } else {
-        width
-    };
     draw_line(
         frame,
         rect(0, height - 1, width, 1),
-        Line::from(clip(hints, hints_w)),
+        Line::from(clip(hints, width)),
     );
-    if legend_w < width {
-        draw_line(
-            frame,
-            rect(width - legend_w, height - 1, legend_w, 1),
-            legend.0,
-        );
-    }
     placements
 }
 
@@ -912,7 +896,8 @@ fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
 }
 
 /// Draws the agents pane at (x, y), w x h: the `AGENTS [n]` title on its first
-/// content row, then one card per agent. The pane is a box inset like a
+/// content row, then one card per agent, with the state legend on the
+/// pane's bottom row at its right end. The pane is a box inset like a
 /// bordered pane (BOX_PAD_X/BOX_PAD_Y) but draws no border and no box title.
 /// When the cards overflow, the pane's right column is drawn as a rule
 /// carrying the scrollbar; otherwise that column stays blank. Returns the
@@ -937,6 +922,22 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
     );
     let cards = Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(1));
     let (imgs, start, visible) = agent_cards(app, frame, cards);
+    // The state legend sits on the pane's bottom row (in the bottom
+    // padding, below the cards), right-aligned to the inner right edge.
+    let legend = status_legend(app);
+    let legend_w = display_width(&legend.1) as i32;
+    if legend_w <= inner.width as i32 {
+        draw_line(
+            frame,
+            rect(
+                inner.x as i32 + inner.width as i32 - legend_w,
+                area.y as i32 + area.height as i32 - 1,
+                legend_w,
+                1,
+            ),
+            legend.0,
+        );
+    }
     if app.agents.len() > visible {
         let right = Rect::new(area.right() - 1, area.y, 1, area.height);
         frame.render_widget(
@@ -2021,9 +2022,9 @@ fn status_icon(s: State, tick: usize) -> &'static str {
     }
 }
 
-/// The bottom-right state legend: a coloured icon and dim label per
-/// state, the working one following the spinner. Also returns the
-/// plain text so the caller can size and clip around it.
+/// The agents pane's bottom-right state legend: a coloured icon and dim
+/// label per state, the working one following the spinner. Also returns
+/// the plain text so the caller can size and place it right-aligned.
 fn status_legend(app: &App) -> (Line<'static>, String) {
     let icon = status_icon(State::Working, app.spin);
     let plain = format!("{icon} working ● waiting ○ idle ✓ done");

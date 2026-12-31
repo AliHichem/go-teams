@@ -2126,15 +2126,28 @@ mod tests {
             cols.windows(2).all(|w| w[0] == w[1]),
             "status icons not in one column: {cols:?}"
         );
-        // The legend ends the hints line at the bottom-right corner.
-        let last = lines.last().unwrap();
-        assert!(
-            last.trim_end().ends_with("done") && last.contains("⣾ working"),
-            "no bottom-right legend: {last:?}"
+        // The legend sits at the bottom right of the agents pane: inside
+        // the body, right-aligned, and not on the hints line.
+        let (row, legend_line) = lines
+            .iter()
+            .enumerate()
+            .find(|(_, l)| l.contains("⣾ working"))
+            .expect("legend missing");
+        // Right-aligned: after "done" only the pane's right padding
+        // (3 columns) separates it from the session pane's border.
+        let done_end = legend_line.find("✓ done").unwrap() + "✓ done".len();
+        let after = &legend_line[done_end..];
+        let gap = after
+            .find(['│', '╰'])
+            .unwrap_or_else(|| panic!("session border after legend missing: {legend_line:?}"));
+        assert_eq!(
+            after[..gap].chars().count(),
+            3,
+            "legend not right-aligned in the agents pane: {legend_line:?}"
         );
         assert!(
-            last.find("⣾ working").unwrap() > 150,
-            "legend not at the right: {last:?}"
+            row < lines.len() - 1 && !lines.last().unwrap().contains("waiting"),
+            "legend still on the hints line: {legend_line:?}"
         );
     }
 
