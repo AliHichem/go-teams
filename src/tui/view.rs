@@ -37,8 +37,8 @@ use crate::status::State;
 /// across runs.
 const NAME_COLOURS: [u8; 12] = [2, 3, 4, 5, 6, 1, 9, 10, 11, 12, 13, 14];
 
-/// Height of one agent card in the agents pane: two content rows (name
-/// with the state badge at its right, cwd). Cards stack with no gap between them.
+/// Height of one agent card in the agents pane: two content rows (state
+/// icon at the card's left edge, then name, cwd). Cards stack with no gap.
 const CARD_H: i32 = 2;
 /// Padding inside every bordered pane's border, columns on each side.
 const PANE_PAD_X: u16 = 2;
@@ -56,8 +56,9 @@ const PANE_CHROME_H: i32 = 2 + 2 * PANE_PAD_Y as i32;
 const PANE_CHROME_W: i32 = 2 + 2 * PANE_PAD_X as i32;
 /// Detail rows the session details list (see `session_rows`).
 const SESSION_ROWS: i32 = 9;
-/// Width of the badge column on agent cards (widest badge `[● WORKING]`).
-const BADGE_COL_W: i32 = 11;
+/// Columns the state icon takes at the left edge of an agent card or sub
+/// row: the one-cell glyph plus its separating space.
+const STATUS_COL_W: i32 = 2;
 /// Width of the model column on agent cards and sub rows.
 const MODEL_COL_W: i32 = 18;
 /// Renders the app's current view into `frame` and returns the avatar
@@ -804,8 +805,8 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
     imgs
 }
 
-/// One card per session inside the agents pane's inner area: avatar and
-/// name (state badge at the right of the name line), and cwd. No card is
+/// One card per session inside the agents pane's inner area: state icon,
+/// avatar and name, and cwd. No card is
 /// bordered; the selected card's title is green. Agents sharing a
 /// worktree parent directory (at least two, parent at least two levels
 /// deep) are grouped under a header naming that parent, their cards
@@ -1084,11 +1085,11 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
             } => {
                 let _ = agent;
                 // Sub rows hang past the parent avatar's right edge, clear
-                // of the worktree rule; the mini avatar (2x1) sits there,
-                // then the name. Badge and model land on the same absolute
-                // columns as the cards (badge ends at
-                // area.right()-MODEL_COL_W-1), so one invisible table spans
-                // cards and subs. Blue marks subagents.
+                // of the worktree rule; the state icon sits at the row's
+                // left edge, then the mini avatar (2x1), then the name.
+                // The model lands on the same absolute column as on the
+                // cards, so one invisible table spans cards and subs.
+                // Blue marks subagents.
                 let model = short_model(model);
                 let selected_sub = app
                     .sub_sel
@@ -1101,30 +1102,23 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 } else {
                     app.styles.fg(12)
                 };
-                let x0 = area.x as i32 + AVATAR_COLS as i32 + 3 + 2 * (*depth as i32);
+                let status_x = area.x as i32 + AVATAR_COLS as i32 + 3 + 2 * (*depth as i32);
+                let x0 = status_x + STATUS_COL_W;
                 let text_x = x0 + MINI_AVATAR_COLS as i32 + 1;
                 let avail = (area.x as i32 + area.width as i32 - text_x).max(0);
-                let right_w = (BADGE_COL_W + 1 + MODEL_COL_W)
-                    .min((avail.max(0)) / 2);
-                let badge_text = badge(*state);
-                let bw = display_width(&badge_text) as i32;
+                let right_w = (1 + MODEL_COL_W).min(avail / 2);
                 let name_w = (avail - right_w).max(0);
                 let name_text = clip(name, name_w);
                 let name_gap = (name_w - display_width(&name_text) as i32).max(0);
-                let badge_pad = (right_w - 1 - MODEL_COL_W - bw).max(0);
-                let mut spans = vec![
-                    Span::styled(
-                        format!(
-                            "{}{}{}",
-                            "  ".repeat(*depth),
-                            name_text,
-                            " ".repeat(name_gap as usize)
-                        ),
-                        style,
+                let mut spans = vec![Span::styled(
+                    format!(
+                        "{}{}{}",
+                        "  ".repeat(*depth),
+                        name_text,
+                        " ".repeat(name_gap as usize)
                     ),
-                    Span::styled(" ".repeat(badge_pad as usize), style),
-                    Span::styled(badge_text, badge_style(app, *state)),
-                ];
+                    style,
+                )];
                 if !model.is_empty() {
                     spans.push(Span::styled(format!(" {model}"), app.styles.dim()));
                 }
@@ -1133,6 +1127,10 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     rect(text_x, y, avail, 1),
                     Line::from(spans),
                 );
+                if let Some(cell) = frame.buffer_mut().cell_mut((status_x as u16, y as u16)) {
+                    cell.set_symbol(status_icon(*state));
+                    cell.set_style(status_style(app, *state));
+                }
                 let slot = Slot {
                     name: name.clone(),
                     x: 0,
@@ -1198,17 +1196,19 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 );
                 if card.width > 0 {
                     let w = card.width as i32;
-                    // Avatar, gap, vendor icon, gap: the name starts after
-                    // all three (the icon picture sits in its 2 cells).
-                    let pad = " ".repeat(AVATAR_COLS as usize + ICON_COLS as usize + 2);
-                    // Fixed right-hand columns for every card: badge right-
-                    // aligned in its column, model left-aligned after it, so
-                    // the invisible table lines up across cards regardless of
-                    // agent name or badge width.
-                    let right_w = (BADGE_COL_W + 1 + MODEL_COL_W)
+                    // State icon, space, avatar, gap, vendor icon, gap: the
+                    // name starts after all of them (the icon picture sits
+                    // in its 2 cells).
+                    let pad = " ".repeat(
+                        (STATUS_COL_W + AVATAR_COLS + ICON_COLS + 2) as usize,
+                    );
+                    let after_icon =
+                        " ".repeat((AVATAR_COLS + ICON_COLS + 2) as usize);
+                    // Fixed right-hand model column for every card, so the
+                    // invisible table lines up across cards regardless of
+                    // agent name length.
+                    let right_w = (1 + MODEL_COL_W)
                         .min(((w - pad.len() as i32).max(0)) / 2);
-                    let badge_text = badge(ag.state);
-                    let bw = display_width(&badge_text) as i32;
                     let model_text = short_model(&ag.model);
                     let avail = (w - pad.len() as i32 - right_w).max(0);
                     let name_text = clip(&ag.name, avail);
@@ -1218,14 +1218,15 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     } else {
                         app.styles.bold()
                     };
-                    let badge_pad = (right_w - 1 - MODEL_COL_W - bw).max(0);
                     let mut name_spans = vec![
                         Span::styled(
-                            format!("{pad}{name_text}{}", " ".repeat(gap as usize)),
+                            format!("{} ", status_icon(ag.state)),
+                            status_style(app, ag.state),
+                        ),
+                        Span::styled(
+                            format!("{after_icon}{name_text}{}", " ".repeat(gap as usize)),
                             title_style,
                         ),
-                        Span::styled(" ".repeat(badge_pad as usize), app.styles.dim()),
-                        Span::styled(badge_text, badge_style(app, ag.state)),
                     ];
                     if !model_text.is_empty() {
                         name_spans.push(Span::styled(format!(" {model_text}"), app.styles.dim()));
@@ -1246,7 +1247,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     };
                     imgs.extend(avatar::place_in(
                         &[slot],
-                        card.x as i32,
+                        card.x as i32 + STATUS_COL_W,
                         card.y as i32,
                         card.width as i32,
                         card.height as i32,
@@ -1255,7 +1256,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     // Vendor icon before the name, on the name row.
                     let icon_slot = Slot {
                         name: icon::name(ag.kind),
-                        x: AVATAR_COLS + 1,
+                        x: STATUS_COL_W + AVATAR_COLS + 1,
                         y: 0,
                         cols: ICON_COLS,
                         rows: ICON_ROWS,
@@ -1833,25 +1834,20 @@ fn cells_to_line(label: String, label_style: Style, cells: Vec<(char, Style)>) -
     Line::from(spans)
 }
 
-/// The session's state with an icon, "[● WORKING]" style: filled circle
-/// when working, diamond when waiting, hollow circle when idle. Plain
-/// geometric glyphs, present in common terminal fonts.
-fn badge(s: State) -> String {
-    let icon = match s {
+/// The session's state as a one-cell icon: filled circle when working,
+/// diamond when waiting, hollow circle when idle, check when done.
+/// Plain geometric glyphs, present in common terminal fonts.
+fn status_icon(s: State) -> &'static str {
+    match s {
         State::Working => "●",
         State::Waiting => "◆",
         State::Idle => "○",
         State::Done => "✓",
-    };
-    let label = match s {
-        State::Done => "DONE",
-        _ => return format!("[{icon} {}]", s.as_str().to_uppercase()),
-    };
-    format!("[{icon} {label}]")
+    }
 }
 
 /// Green when working, amber when waiting, grey otherwise.
-fn badge_style(app: &App, s: State) -> Style {
+fn status_style(app: &App, s: State) -> Style {
     match s {
         State::Working => app.styles.fg(2),
         State::Waiting => app.styles.fg(3),

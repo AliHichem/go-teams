@@ -1409,12 +1409,13 @@ mod tests {
                 panic!("{dir}: card line {name:?} not drawn");
             };
             // Grouped cards are indented by 4 past the pane's 3-column inset,
-            // so the picture sits at col 7.
+            // plus the 2-column state icon at the card's left edge, so the
+            // picture sits at col 9.
             assert!(
                 has_avatar(
                     app.placements(),
                     dir,
-                    7,
+                    9,
                     row as u16,
                     avatar::AVATAR_COLS as u16,
                     avatar::AVATAR_ROWS as u16
@@ -1516,7 +1517,7 @@ mod tests {
         let mut app = board_app();
         let lines = render(&mut app, 200, 40);
         // Titled session: the full cwd sits on the line under the title,
-        // and the status badge rides on the title line itself.
+        // and the state icon rides at the left of the title line itself.
         let row = card_line_of(&lines, "Review jon").unwrap();
         assert!(
             lines[row + 1].contains("/app/x/jon"),
@@ -1524,8 +1525,13 @@ mod tests {
             lines[row + 1]
         );
         assert!(
-            lines[row].contains("[◆ WAITING]"),
-            "badge not on name line: {:?}",
+            lines[row].contains('◆') && !lines[row].contains("WAITING"),
+            "state icon not at left of name line: {:?}",
+            lines[row]
+        );
+        assert!(
+            lines[row].find('◆') < lines[row].find("Review jon"),
+            "state icon not left of the name: {:?}",
             lines[row]
         );
         // Untitled session (name == dir): same full cwd under the dir name.
@@ -1683,17 +1689,17 @@ mod tests {
         assert_eq!(title_fg("Review mveek"), Some(Color::Green));
         assert_ne!(title_fg("Review jon"), Some(Color::Green));
         assert_ne!(title_fg("Review lili"), Some(Color::Green));
-        // Status icons ride in the badges.
+        // State icons are single glyphs at the cards' left edge.
         let lines = render(&mut app, 120, 40);
+        assert!(lines.iter().any(|l| l.contains('●')), "no working icon");
+        assert!(lines.iter().any(|l| l.contains('◆')), "no waiting icon");
+        assert!(lines.iter().any(|l| l.contains('○')), "no idle icon");
         assert!(
-            lines.iter().any(|l| l.contains("[● WORKING]")),
-            "no working icon"
+            !lines.iter().any(|l| l.contains("WORKING")
+                || l.contains("WAITING")
+                || l.contains("IDLE")),
+            "state text still drawn"
         );
-        assert!(
-            lines.iter().any(|l| l.contains("[◆ WAITING]")),
-            "no waiting icon"
-        );
-        assert!(lines.iter().any(|l| l.contains("[○ IDLE]")), "no idle icon");
     }
 
     #[test]
@@ -1998,7 +2004,7 @@ mod tests {
     }
 
     #[test]
-    fn badges_and_models_align_in_fixed_columns() {
+    fn models_align_in_fixed_columns() {
         let mut app = board_app();
         app.agents[0].model = "opencode-go/muse-ember-1.1".into();
         app.agents[1].model = "claude-haiku-5-5".into();
@@ -2009,11 +2015,10 @@ mod tests {
                 s.find(sub).map(|b| s[..b].chars().count())
             })
         };
-        // Badges end at the same column on every card; models start together.
-        // (Different badge widths shift the `[` itself; the model column is
-        // what must line up exactly.)
-        assert!(col_of("[●").is_some());
-        assert!(col_of("[◆").is_some());
+        // State icons sit at the cards' left edge; models start together
+        // in their fixed column.
+        assert!(col_of("●").is_some());
+        assert!(col_of("◆").is_some());
         let m0 = col_of("muse-ember").expect("muse model missing");
         let m1 = col_of("claude-haiku").expect("claude model missing");
         assert_eq!(m0, m1, "model starts differ: {m0} vs {m1}");
@@ -2484,7 +2489,7 @@ mod tests {
         let lines = render(&mut app, 200, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
-            has_avatar(app.placements(), "brand-new-dir", 3, row as u16, 4, 2),
+            has_avatar(app.placements(), "brand-new-dir", 5, row as u16, 4, 2),
             "brand-new-dir: no picture at row {row}: {:?}",
             app.placements()
         );
@@ -2499,7 +2504,7 @@ mod tests {
         let lines = render(&mut app, 200, 40);
         let row = card_line_of(&lines, "Review mveek").unwrap();
         assert!(
-            has_avatar(app.placements(), "go-teams", 3, row as u16, 4, 2),
+            has_avatar(app.placements(), "go-teams", 5, row as u16, 4, 2),
             "go-teams: no picture at row {row}: {:?}",
             app.placements()
         );
