@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-31
+
+### Added
+
+- Kanban board as the session pane's default tab (`{` / `}` switches tabs; `[` / `]` keep earlier-session stepping, `Enter` opens a ticket in Conversation): Open / Pending / Closed tickets across all projects, mirroring the agents pane. Closed tickets come from agents that finished this run and from earlier sessions, and persist to a state cache (`GO_TEAMS_KANBAN_CACHE`, default `$XDG_STATE_HOME/go-teams/kanban-cache.json`) so they survive restarts.
+
 ## [1.1.0] - 2026-12-30
 
 ### Added

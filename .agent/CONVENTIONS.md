@@ -10,7 +10,7 @@
 
 ## Rust
 
-- Layout: data core at `src/*.rs`, the UI in `src/tui/{mod,view,text,avatar,kitty,notify}.rs`.
+- Layout: data core at `src/*.rs`, the UI in `src/tui/{mod,view,text,avatar,kitty,notify,kanban,cache}.rs`. The kanban cache (own state file only) is the one write the TUI makes; it is best-effort and silent on failure.
 - Views take `&App` and return the frame's `Vec<Placement>`; only `App::draw` updates the app's stored placements.
 - Text helpers in `src/tui/text.rs` match lipgloss: word wrap at `width - padding`, `clip` by display columns, `one_line` truncation with `…`.
 - Styles are gated by `colour_for` (`NO_COLOR`, `TERM=dumb`); tests force `Styles::new(true)`.

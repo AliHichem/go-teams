@@ -24,9 +24,10 @@ use super::avatar::{
 };
 use super::icon::{self, ICON_COLS, ICON_ROWS};
 use super::text::{clip, display_width, fnv1a, one_line, preview, stamp, stamp_system, wrap};
+use super::kanban::{self, Status as TicketStatus};
 use super::{
-    App, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_STATS, HINTS_TIMELINE,
-    HIST_VISIBLE, SESSION_W, STACK_BELOW,
+    App, AGENTS_W, Focus, HINTS_BOARD, HINTS_CHAT, HINTS_KANBAN, HINTS_STATS, HINTS_TIMELINE,
+    HIST_VISIBLE, SESSION_W, SessionTab, STACK_BELOW,
 };
 use crate::model::Agent;
 use crate::transcript::Record;
@@ -249,6 +250,7 @@ fn board_view(app: &App, frame: &mut Frame) -> Vec<Placement> {
         );
     }
     let hints = match app.focus {
+        Focus::Conversation if app.tab == SessionTab::Kanban => HINTS_KANBAN,
         Focus::Conversation => HINTS_CHAT,
         Focus::Stats => HINTS_STATS,
         Focus::Timeline => HINTS_TIMELINE,
@@ -295,12 +297,14 @@ fn session_band_h(h: i32) -> i32 {
     (1 + HIST_VISIBLE as i32).min((h - PANE_CHROME_H) / 4)
 }
 
-/// The session pane at (x, y), w x h: one rounded box holding the earlier
-/// sessions (left of the top band), the selected session's details (right of
-/// it), and the conversation below them. The parts are separated by padding
-/// only, with no inner rules. The box is highlighted while any of its three
-/// parts has focus. Its content is inset by the same padding as every other
-/// bordered pane. Returns the conversation's pictures.
+/// The session pane at (x, y), w x h: one rounded box headed by the
+/// Kanban/Conversation tab bar. The kanban tab fills the box with the
+/// project board; the conversation tab holds the earlier sessions (left
+/// of the top band) and the selected session's details (right of it),
+/// with the conversation below them. The parts are separated by padding
+/// only, with no inner rules. The box is highlighted while any of its
+/// parts has focus. Its content is inset by the same padding as every
+/// other bordered pane. Returns the conversation's pictures.
 fn session_pane(
     app: &App,
     frame: &mut Frame,
@@ -316,10 +320,7 @@ fn session_pane(
     let band = session_band_h(h);
     let sel_w = SESSION_W.min((w - 2) / 3);
     let div = x + 1 + sel_w; // column where the details start, past the earlier sessions
-    let top = y + 1 + pad_y; // first row of the top band
-    let gap = top + band + pad_y; // blank row between the top band and the conversation
-    let chat_top = gap + 1 + pad_y; // row of the conversation's header
-    let chat_h = (y + h - 1 - pad_y) - chat_top; // up to the bottom padding
+    let top = y + 1 + pad_y; // first row of the tab bar, then the top band
 
     let focused = app.focus == Focus::Conversation;
     let border = if focused {
@@ -335,6 +336,23 @@ fn session_pane(
             .border_style(border),
         area,
     );
+    // Tab bar: the kanban board, or the conversation it replaces.
+    let inner_w = w - PANE_CHROME_W;
+    draw_line(
+        frame,
+        rect(x + 1 + pad_x, top, inner_w, 1),
+        tab_bar(app),
+    );
+    if app.tab == SessionTab::Kanban {
+        let body_top = top + 2;
+        let body_h = (y + h - 1 - pad_y) - body_top;
+        kanban_pane(app, frame, rect(x + 1 + pad_x, body_top, inner_w, body_h));
+        return Vec::new();
+    }
+    let top = top + 2;
+    let gap = top + band + pad_y; // blank row between the top band and the conversation
+    let chat_top = gap + 1 + pad_y; // row of the conversation's header
+    let chat_h = (y + h - 1 - pad_y) - chat_top; // up to the bottom padding
     let sel_tw = (sel_w - 2 * pad_x).max(0);
     frame.render_widget(
         Paragraph::new(history_rows(app, sel_tw, band)),
@@ -390,6 +408,155 @@ fn session_pane(
         first_shown,
     );
     avatar::place(&slots, x, y, w, h, &app.pics)
+}
+
+/// The session-pane tab bar: block pills, the active one cyan, the rest
+/// grey, switched with `{`/`}`.
+fn tab_bar(app: &App) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (i, tab) in [SessionTab::Kanban, SessionTab::Conversation].iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(" "));
+        }
+        let style = if app.tab == *tab {
+            app.styles.tab_active()
+        } else {
+            app.styles.tab_inactive()
+        };
+        spans.push(Span::styled(format!(" {} ", tab.label()), style));
+    }
+    Line::from(spans)
+}
+
+/// Ticket stamp for a card's meta line: close time for tombstones, start
+/// for earlier sessions, empty when neither is known.
+fn ticket_stamp(t: &kanban::Ticket) -> String {
+    if let Some(at) = t.closed_at {
+        return stamp_system(Some(at));
+    }
+    match &t.started {
+        Some(s) => stamp(Some(s)),
+        None => String::new(),
+    }
+}
+
+/// Base name of a ticket's project path, for card meta lines.
+fn project_base(p: &str) -> &str {
+    p.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(p)
+}
+
+/// The kanban board in `area`: a totals line, then OPEN / PENDING /
+/// CLOSED columns of two-line cards across all projects (title,
+/// model · project · stamp). The selected card's title is green; each
+/// column windows around it.
+fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) {
+    if area.is_empty() || area.height < 3 || area.width < 12 {
+        return;
+    }
+    let projects: std::collections::HashSet<&str> =
+        app.tickets.iter().map(|t| t.project.as_str()).collect();
+    draw_line(
+        frame,
+        Rect::new(area.x, area.y, area.width, 1),
+        Line::from(Span::styled(
+            clip(
+                &format!("{} tickets · {} projects", app.tickets.len(), projects.len()),
+                area.width as i32,
+            ),
+            app.styles.bold(),
+        )),
+    );
+    if app.tickets.is_empty() {
+        draw_line(
+            frame,
+            Rect::new(area.x, area.y + 2, area.width, 1),
+            Line::from(Span::styled(
+                clip("no sessions yet", area.width as i32),
+                app.styles.dim(),
+            )),
+        );
+        return;
+    }
+    let cols = kanban::columns(&app.tickets);
+    let gap: u16 = 2;
+    let col_w = ((area.width - 2 * gap) / 3).max(1);
+    let cards_top = area.y + 2;
+    let visible = ((area.y + area.height - cards_top) / 2).max(0) as usize;
+    for (i, status) in TicketStatus::ALL.iter().enumerate() {
+        let x = area.x + i as u16 * (col_w + gap);
+        let w = if i == 2 {
+            area.x + area.width - x
+        } else {
+            col_w
+        };
+        let header_style = match status {
+            TicketStatus::Open => app.styles.bold_fg(2),
+            TicketStatus::Pending => app.styles.bold_fg(3),
+            TicketStatus::Closed => app.styles.dim(),
+        };
+        draw_line(
+            frame,
+            Rect::new(x, area.y + 1, w, 1),
+            Line::from(Span::styled(
+                clip(&format!("{} [{}]", status.as_str(), cols[i].len()), w as i32),
+                header_style,
+            )),
+        );
+        if cols[i].is_empty() {
+            draw_line(
+                frame,
+                Rect::new(x, cards_top, w, 1),
+                Line::from(Span::styled(clip("(none)", w as i32), app.styles.dim())),
+            );
+            continue;
+        }
+        let sel_row = app.kanban_sel.as_deref().and_then(|id| {
+            cols[i].iter().position(|t| t.id == id)
+        });
+        let start = match sel_row {
+            Some(r) if visible > 0 && r >= visible => r + 1 - visible,
+            _ => 0,
+        };
+        for (n, t) in cols[i].iter().skip(start).take(visible.max(1)).enumerate() {
+            let y = cards_top + 2 * n as u16;
+            if y + 1 >= area.y + area.height {
+                break;
+            }
+            let selected = app.kanban_sel.as_deref() == Some(t.id.as_str());
+            let title_style = if selected {
+                app.styles.selected_title()
+            } else {
+                app.styles.bold()
+            };
+            let title = if selected {
+                format!("▸ {}", t.title)
+            } else {
+                t.title.clone()
+            };
+            draw_line(
+                frame,
+                Rect::new(x, y, w, 1),
+                Line::from(Span::styled(clip(&title, w as i32), title_style)),
+            );
+            if y + 1 < area.y + area.height {
+                let meta = if t.model.is_empty() {
+                    t.kind.as_str().to_string()
+                } else {
+                    t.model.clone()
+                };
+                let mut meta = format!("{meta} · {}", project_base(&t.project));
+                let when = ticket_stamp(t);
+                if !when.is_empty() {
+                    meta = format!("{meta} · {when}");
+                }
+                draw_line(
+                    frame,
+                    Rect::new(x, y + 1, w, 1),
+                    Line::from(Span::styled(clip(&meta, w as i32), app.styles.dim())),
+                );
+            }
+        }
+    }
 }
 
 /// The width and height of the agents pane in a board body h lines tall.

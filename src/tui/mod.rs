@@ -1,15 +1,19 @@
 //! Shows the running agent sessions: a top bar, then three panes (the
 //! selectable agents list, each session a card (the selected one has a green
-//! title); the selected session's conversation as chat;
+//! title); the session pane, tabbed between the project kanban board and
+//! the selected session's conversation (details above the chat);
 //! and the selected session's details), with a full-width timeline of
 //! every agent's activity underneath. Tab cycles keyboard focus between
 //! the panes (the focused pane's border is highlighted); up/down then act
-//! on the focused pane. Terminals narrower than [STACK_BELOW] stack the
-//! panes. The feed is polled, so sessions appear and exit, and new
-//! transcript messages appear, without a restart.
+//! on the focused pane. `{`/`}` switch the session-pane tab. Terminals
+//! narrower than [STACK_BELOW] stack the panes. The feed is polled, so
+//! sessions appear and exit, and new transcript messages appear, without
+//! a restart; an agent gone for two polls closes its kanban card.
 
 mod avatar;
+mod cache;
 mod icon;
+mod kanban;
 mod kitty;
 mod notify;
 mod text;
@@ -40,8 +44,9 @@ const AGENTS_W: i32 = 96;
 const SESSION_W: i32 = 36;
 /// Earlier sessions shown in the selector; the rest scroll.
 const HIST_VISIBLE: usize = 5;
-const HINTS_BOARD: &str = "[Tab] Switch Section  [^/v] Navigate  [c] Conversation  [t] Tools  [a] Inactive subs  [n] Notify  [q] Quit";
-const HINTS_CHAT: &str = "[^/v] Scroll  [{ }] Earlier  [Tab] Switch Section  [c/esc] Agents  [t] Tools  [a] Inactive subs  [n] Notify  [q] Quit";
+const HINTS_BOARD: &str = "[Tab] Switch Section  [^/v] Navigate  [{ }] Tabs  [c] Conversation  [t] Tools  [a] Inactive subs  [n] Notify  [q] Quit";
+const HINTS_CHAT: &str = "[^/v] Scroll  [[ ]] Earlier  [{ }] Tabs  [Tab] Switch Section  [c/esc] Agents  [t] Tools  [a] Inactive subs  [n] Notify  [q] Quit";
+const HINTS_KANBAN: &str = "[^/v][<- >] Navigate  [Enter] Open  [{ }] Tabs  [Tab] Switch Section  [c/esc] Agents  [t] Tools  [a] Inactive subs  [n] Notify  [q] Quit";
 const HINTS_STATS: &str =
     "[^/v] Navigate lanes  [Tab] Switch Section  [a] Inactive subs  [n] Notify  [q] Quit";
 const HINTS_TIMELINE: &str =
@@ -141,6 +146,23 @@ impl Styles {
         }
     }
 
+    /// The active session-pane tab: black bold text on a cyan block.
+    pub(super) fn tab_active(self) -> Style {
+        self.fill_text(6)
+    }
+
+    /// An inactive session-pane tab: light text on a dark grey block.
+    pub(super) fn tab_inactive(self) -> Style {
+        if self.colour {
+            Style::default()
+                .fg(Color::Indexed(15))
+                .bg(Color::Indexed(8))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        }
+    }
+
     /// Title of the selected agent card: bold bright green.
     pub(super) fn selected_title(self) -> Style {
         if self.colour {
@@ -158,6 +180,7 @@ impl Styles {
 pub fn run(feed: Feed, notify: bool) -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
     let mut app = App::new(feed, notify);
+    app.load_cache();
     if !app.kitty {
         // Raw mode is on, so the terminal's reply is neither echoed nor line
         // buffered. Without Kitty the pictures fall back to half blocks.
@@ -238,6 +261,34 @@ impl Focus {
     }
 }
 
+/// Which tab the session pane shows. `{`/`}` cycle between them; the
+/// kanban board is the default, the conversation it replaces the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionTab {
+    Kanban,
+    Conversation,
+}
+
+impl SessionTab {
+    fn next(self) -> SessionTab {
+        match self {
+            SessionTab::Kanban => SessionTab::Conversation,
+            SessionTab::Conversation => SessionTab::Kanban,
+        }
+    }
+
+    fn prev(self) -> SessionTab {
+        self.next()
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            SessionTab::Kanban => "Kanban",
+            SessionTab::Conversation => "Conversation",
+        }
+    }
+}
+
 /// The TUI's state: the feed, the folded agents, the selection and focus.
 pub struct App {
     feed: Feed,
@@ -263,6 +314,26 @@ pub struct App {
     viewed: Option<Session>,
     /// Display label per earlier transcript path, read once per path.
     labels: HashMap<String, String>,
+    /// Tab the session pane shows.
+    tab: SessionTab,
+    /// Kanban tickets across all projects, rebuilt per poll.
+    tickets: Vec<kanban::Ticket>,
+    /// Closed tombstones: agents seen live this run, then gone.
+    closed: Vec<kanban::Ticket>,
+    /// Earlier-session closures seeded into the cache at startup.
+    seeded: Vec<kanban::Ticket>,
+    /// Whether the cache has been written once this run (seeding).
+    cache_seeded: bool,
+    /// Consecutive polls each agent key has been missing (tombstone debounce).
+    gone: HashMap<String, usize>,
+    /// Last-seen agent per missing key, kept until its tombstone lands.
+    gone_agents: HashMap<String, Agent>,
+    /// Kanban cache file (closed tombstones); None disables persistence.
+    cache_path: Option<std::path::PathBuf>,
+    /// Selected kanban ticket by identity; selection follows the ticket.
+    kanban_sel: Option<String>,
+    /// A closed ticket opened in the conversation tab, loaded on open.
+    opened: Option<Session>,
     /// Whether the chat shows tool results (toggled by `t`).
     show_tools: bool,
     /// Whether inactive (done/idle) subagents show in the agents pane
@@ -298,6 +369,16 @@ impl App {
             hist_sel: None,
             viewed: None,
             labels: HashMap::new(),
+            tab: SessionTab::Kanban,
+            tickets: Vec::new(),
+            closed: Vec::new(),
+            seeded: Vec::new(),
+            cache_seeded: false,
+            gone: HashMap::new(),
+            gone_agents: HashMap::new(),
+            cache_path: cache::default_path(),
+            kanban_sel: None,
+            opened: None,
             show_tools: false,
             show_inactive: false,
             notify,
@@ -343,6 +424,7 @@ impl App {
                 notify::send(&notice);
             }
         }
+        self.note_gone(&ordered, polled, now);
         self.agents = ordered;
         self.sel = restored_sel(prev_key.as_deref(), prev_sel, &self.agents);
         // A selected subagent may have exited the feed since the last poll.
@@ -366,6 +448,180 @@ impl App {
         self.scroll_history(0);
         self.reveal_selected();
         self.ensure_labels();
+        self.rebuild_tickets();
+    }
+
+    /// Tombstones for agents missing from this poll: an agent counts gone
+    /// only after [`kanban::GONE_POLLS`] consecutive successful polls, so a
+    /// transient scan miss does not close its card. A revived agent drops
+    /// its tombstone and its gone count.
+    fn note_gone(&mut self, next: &[Agent], polled: bool, now: SystemTime) {
+        if !polled {
+            return;
+        }
+        let before = self.closed.clone();
+        let live_keys: std::collections::HashSet<&str> =
+            next.iter().map(|a| a.key.as_str()).collect();
+        self.closed.retain(|t| !live_keys.contains(t.key.as_str()));
+        for key in next.iter().map(|a| a.key.clone()) {
+            self.gone.remove(&key);
+            self.gone_agents.remove(&key);
+        }
+        // Candidates: agents in the previous poll, plus keys already
+        // counting misses (no longer in it) with their last-seen snapshot.
+        let mut candidates: Vec<Agent> = self
+            .agents
+            .iter()
+            .filter(|a| !live_keys.contains(a.key.as_str()))
+            .cloned()
+            .collect();
+        for (key, ag) in &self.gone_agents {
+            if !candidates.iter().any(|a| &a.key == key) {
+                candidates.push(ag.clone());
+            }
+        }
+        for prev in candidates {
+            let misses = self.gone.entry(prev.key.clone()).or_insert(0);
+            *misses += 1;
+            self.gone_agents.insert(prev.key.clone(), prev.clone());
+            if *misses >= kanban::GONE_POLLS {
+                if !self.closed.iter().any(|t| t.key == prev.key) {
+                    self.closed.push(kanban::Ticket::tombstone(&prev, now));
+                }
+                self.gone.remove(&prev.key);
+                self.gone_agents.remove(&prev.key);
+            }
+        }
+        if self.closed != before {
+            self.save_cache();
+        }
+    }
+
+    /// Loads persisted closed tickets from the cache file, if any:
+    /// tombstones (agent key set) and seeded earlier closures (no key).
+    pub fn load_cache(&mut self) {
+        if let Some(p) = &self.cache_path {
+            let loaded = cache::load(p);
+            self.closed = loaded.iter().filter(|t| !t.key.is_empty()).cloned().collect();
+            self.seeded = loaded.into_iter().filter(|t| t.key.is_empty()).collect();
+        }
+    }
+
+    /// Persists closed tickets (tombstones + seeded) to the cache file.
+    /// Failures are silent: the cache is best-effort and must never break
+    /// the board.
+    fn save_cache(&self) {
+        if let Some(p) = &self.cache_path {
+            let all: Vec<kanban::Ticket> =
+                self.closed.iter().chain(self.seeded.iter()).cloned().collect();
+            let _ = cache::store(p, &all);
+        }
+    }
+
+    /// Seeds the cache from the current board: earlier-session Closed
+    /// tickets (no agent key) join the persisted set, and the file is
+    /// written once even when empty, so its existence proves the path.
+    fn seed_cache(&mut self) {
+        let mut merged = self.seeded.clone();
+        for t in self
+            .tickets
+            .iter()
+            .filter(|t| t.status == kanban::Status::Closed && t.key.is_empty())
+        {
+            match merged.iter_mut().find(|e| e.id == t.id) {
+                Some(e) => {
+                    if e.title != t.title {
+                        e.title = t.title.clone();
+                    }
+                }
+                None => merged.push(t.clone()),
+            }
+        }
+        merged.sort_by_key(|t| std::cmp::Reverse(t.started));
+        merged.truncate(cache::MAX_TICKETS);
+        let changed = merged != self.seeded;
+        self.seeded = merged;
+        if changed || !self.cache_seeded {
+            self.save_cache();
+        }
+        self.cache_seeded = true;
+    }
+
+    /// Rebuilds the kanban board across all projects, mirroring the
+    /// agents pane: every live agent in pane order, all tombstones, and
+    /// earlier sessions backfilled per distinct (kind, cwd). The board
+    /// selection follows its ticket by identity.
+    fn rebuild_tickets(&mut self) {
+        let Some(sel_ag) = self.agents.get(self.sel) else {
+            // Nothing live: show the newest cached closures across projects.
+            let mut t = self.closed.clone();
+            t.extend(self.seeded.iter().cloned());
+            t.sort_by_key(|t| std::cmp::Reverse(t.closed_at));
+            t.truncate(kanban::CLOSED_PER_PROJECT);
+            self.tickets = t;
+            let keep = self
+                .kanban_sel
+                .as_deref()
+                .is_some_and(|id| self.tickets.iter().any(|t| t.id == id));
+            if !keep {
+                self.kanban_sel = self.tickets.first().map(|t| t.id.clone());
+            }
+            self.seed_cache();
+            return;
+        };
+        let live: Vec<Agent> = self.agents.clone();
+        let mut seen: Vec<(crate::source::Kind, String)> = Vec::new();
+        let mut earlier: Vec<kanban::Ticket> = Vec::new();
+        for ag in &live {
+            if seen.contains(&(ag.kind, ag.cwd.clone())) {
+                continue;
+            }
+            seen.push((ag.kind, ag.cwd.clone()));
+            let project = kanban::project_of(ag);
+            for e in self.feed.earlier(ag.kind, &ag.cwd, "").into_iter().take(kanban::EARLIER_PER_WORKTREE) {
+                let mut t = kanban::Ticket::from_earlier(ag.kind, &ag.cwd, &project, &e);
+                if let Some(label) = self.labels.get(&e.path) {
+                    if !label.is_empty() {
+                        t.title = label.clone();
+                    }
+                }
+                earlier.push(t);
+            }
+        }
+        // Seeded closures backfill after fresh earlier sessions (labels win).
+        earlier.extend(self.seeded.iter().cloned());
+        self.tickets = kanban::build_all(&live, &self.closed, &earlier);
+        let keep = self
+            .kanban_sel
+            .as_deref()
+            .is_some_and(|id| self.tickets.iter().any(|t| t.id == id));
+        if !keep {
+            let ag_ticket = kanban::Ticket::from_agent(sel_ag).id;
+            self.kanban_sel = if self.tickets.iter().any(|t| t.id == ag_ticket) {
+                Some(ag_ticket)
+            } else {
+                self.tickets.first().map(|t| t.id.clone())
+            };
+        }
+        self.seed_cache();
+    }
+
+    /// Loads the selected closed ticket's display label once, when its
+    /// card is first selected (labels read the whole transcript).
+    fn ensure_kanban_label(&mut self) {
+        let Some(id) = self.kanban_sel.clone() else { return };
+        let Some(t) = self.tickets.iter().find(|t| t.id == id) else { return };
+        if t.status != kanban::Status::Closed || t.path.is_empty() || self.labels.contains_key(&t.path) {
+            return;
+        }
+        let (kind, path) = (t.kind, t.path.clone());
+        let label = self.feed.label(kind, Path::new(&path));
+        self.labels.insert(path.clone(), label.clone());
+        if !label.is_empty() {
+            if let Some(t) = self.tickets.iter_mut().find(|t| t.id == id) {
+                t.title = label;
+            }
+        }
     }
 
     /// `find_sub` for the view layer.
@@ -432,6 +688,9 @@ impl App {
     /// else the selected subagent's, else the selected agent's own. Needs
     /// at least one agent.
     fn conversation(&self) -> &Session {
+        if let Some(s) = &self.opened {
+            return s;
+        }
         if let Some(s) = &self.viewed {
             return s;
         }
@@ -473,8 +732,11 @@ impl App {
         // `{` and `}` are Shift chords on many layouts, so only Ctrl/Alt exclude them.
         let typed = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
-            KeyCode::Char('{') if typed => self.step_history(-1),
-            KeyCode::Char('}') if typed => self.step_history(1),
+            KeyCode::Char('{') if typed => self.tab = self.tab.prev(),
+            KeyCode::Char('}') if typed => self.tab = self.tab.next(),
+            KeyCode::Char('[') if typed => self.step_history(-1),
+            KeyCode::Char(']') if typed => self.step_history(1),
+            KeyCode::Enter if plain && self.kanban_active() => self.open_ticket(),
             KeyCode::Char('q') if plain => return true,
             KeyCode::Tab if plain => {
                 self.focus = self.focus.next();
@@ -497,30 +759,119 @@ impl App {
             KeyCode::Char('k') if plain => self.up_or_scroll(),
             KeyCode::Down if plain => self.down_or_scroll(),
             KeyCode::Char('j') if plain => self.down_or_scroll(),
-            KeyCode::Left if plain => self.move_sel(-1, 0),
-            KeyCode::Char('h') if plain => self.move_sel(-1, 0),
-            KeyCode::Right if plain => self.move_sel(1, 0),
-            KeyCode::Char('l') if plain => self.move_sel(1, 0),
+            KeyCode::Left if plain => self.left_or_move(),
+            KeyCode::Char('h') if plain => self.left_or_move(),
+            KeyCode::Right if plain => self.right_or_move(),
+            KeyCode::Char('l') if plain => self.right_or_move(),
             _ => {}
         }
         false
     }
 
-    /// Up: scrolls the conversation chat back when Conversation has
-    /// focus, or moves the selection up when Agents, Stats or Timeline
-    /// has focus. (Earlier-sessions scrolling is via `{`/`}`.)
+    /// Whether the kanban tab has focus: arrows then walk its cards.
+    fn kanban_active(&self) -> bool {
+        self.focus == Focus::Conversation && self.tab == SessionTab::Kanban
+    }
+
+    /// Up: walks the kanban cards, scrolls the conversation chat back
+    /// when Conversation has focus, or moves the selection up when
+    /// Agents, Stats or Timeline has focus. (Earlier sessions step via
+    /// `[`/`]`.)
     fn up_or_scroll(&mut self) {
-        match self.focus {
-            Focus::Conversation => self.scroll(1),
-            _ => self.move_sel(0, -1),
+        if self.kanban_active() {
+            self.kanban_move(0, -1);
+        } else {
+            match self.focus {
+                Focus::Conversation => self.scroll(1),
+                _ => self.move_sel(0, -1),
+            }
         }
     }
 
     /// Down: the forward counterpart of [`Self::up_or_scroll`].
     fn down_or_scroll(&mut self) {
-        match self.focus {
-            Focus::Conversation => self.scroll(-1),
-            _ => self.move_sel(0, 1),
+        if self.kanban_active() {
+            self.kanban_move(0, 1);
+        } else {
+            match self.focus {
+                Focus::Conversation => self.scroll(-1),
+                _ => self.move_sel(0, 1),
+            }
+        }
+    }
+
+    fn left_or_move(&mut self) {
+        if self.kanban_active() {
+            self.kanban_move(-1, 0);
+        } else {
+            self.move_sel(-1, 0);
+        }
+    }
+
+    fn right_or_move(&mut self) {
+        if self.kanban_active() {
+            self.kanban_move(1, 0);
+        } else {
+            self.move_sel(1, 0);
+        }
+    }
+
+    /// Moves the kanban selection: `dr` within a column, `dc` across
+    /// columns keeping the row (clamped). Selection is by ticket identity.
+    fn kanban_move(&mut self, dc: isize, dr: isize) {
+        let cols = kanban::columns(&self.tickets);
+        let cur = self
+            .kanban_sel
+            .as_deref()
+            .and_then(|id| cols.iter().enumerate().find_map(|(c, col)| {
+                col.iter().position(|t| t.id == id).map(|r| (c, r))
+            }));
+        let Some((col, row)) = cur else {
+            self.kanban_sel = self.tickets.first().map(|t| t.id.clone());
+            return;
+        };
+        // Step across columns, skipping empty ones; stay put if none has cards.
+        let mut target = col as isize + dc;
+        while (0..cols.len() as isize).contains(&target) && cols[target as usize].is_empty() {
+            target += dc;
+        }
+        let target = if (0..cols.len() as isize).contains(&target) {
+            target as usize
+        } else {
+            col
+        };
+        let nrow = clamp(row as isize + dr, cols[target].len());
+        self.kanban_sel = Some(cols[target][nrow].id.clone());
+    }
+
+    /// Opens the selected ticket in the Conversation tab: a live ticket
+    /// selects its agent; a closed one loads its transcript.
+    fn open_ticket(&mut self) {
+        let Some(id) = self.kanban_sel.clone() else { return };
+        let Some(t) = self.tickets.iter().find(|t| t.id == id).cloned() else { return };
+        if !t.key.is_empty() {
+            if let Some(i) = self.agents.iter().position(|a| a.key == t.key) {
+                self.sel = i;
+                self.sub_sel = None;
+                self.hist_sel = None;
+                self.viewed = None;
+                self.opened = None;
+                self.chat_back = 0;
+                self.tab = SessionTab::Conversation;
+                return;
+            }
+        }
+        if !t.path.is_empty() {
+            match self.feed.load(t.kind, Path::new(&t.path)) {
+                Ok(s) => {
+                    self.opened = Some(s);
+                    self.viewed = None;
+                    self.hist_sel = None;
+                    self.chat_back = 0;
+                    self.tab = SessionTab::Conversation;
+                }
+                Err(e) => self.err = Some(format!("{}: {e}", t.path)),
+            }
         }
     }
 
@@ -566,6 +917,7 @@ impl App {
             _ => None,
         };
         self.hist_sel = path;
+        self.opened = None;
         self.chat_back = 0;
         self.reveal_selected();
         self.ensure_labels();
@@ -618,6 +970,7 @@ impl App {
     /// Draws the current view into `frame`.
     pub fn draw(&mut self, frame: &mut Frame) {
         self.ensure_pics();
+        self.ensure_kanban_label();
         let placements = view::render(self, frame);
         self.placements = placements;
         if !self.kitty {
@@ -675,6 +1028,7 @@ impl App {
             self.hist_back = 0;
             self.hist_sel = None;
             self.viewed = None;
+            self.opened = None;
             self.sel = rows[next].0;
             self.sub_sel = rows[next].1.clone();
         }
@@ -781,6 +1135,7 @@ mod tests {
     /// A board of three sessions, one per worktree dir that has an avatar.
     fn board_app() -> App {
         let mut app = App::new(test_feed(), false);
+        app.cache_path = None;
         app.agents = vec![
             agent("Review mveek", "s1", 1, "/app/x/mveek", State::Working),
             agent("Review jon", "s2", 2, "/app/x/jon", State::Waiting),
@@ -1137,6 +1492,7 @@ mod tests {
     #[test]
     fn chat_avatar_sits_on_agent_bubble() {
         let mut app = board_app();
+        app.tab = SessionTab::Conversation;
         app.agents[0].session.records = std::rc::Rc::new(vec![Record {
             time: Some(
                 Utc.with_ymd_and_hms(2026, 12, 23, 2, 0, 0)
@@ -1170,6 +1526,7 @@ mod tests {
         // run at 150.
         for w in [150u16, 90u16] {
             let mut app = board_app();
+            app.tab = SessionTab::Conversation;
             let lines = render(&mut app, w, 40);
             for (i, l) in lines.iter().enumerate() {
                 assert!(
@@ -1292,6 +1649,7 @@ mod tests {
     #[test]
     fn t_toggles_tool_results_in_chat() {
         let mut app = board_app();
+        app.tab = SessionTab::Conversation;
         let fixed = chrono::FixedOffset::east_opt(0).unwrap();
         let rec = |role: &str, text: &str| Record {
             time: Some(Utc::now().with_timezone(&fixed)),
@@ -1324,6 +1682,7 @@ mod tests {
             rec("toolResult"),
             rec("assistant"),
         ]);
+        app.tab = SessionTab::Conversation;
         app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
         // Up with tools hidden skips the tool result between the two messages.
         app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
@@ -1463,6 +1822,7 @@ mod tests {
 
         // A long conversation overflows the chat pane (right border col 119).
         let mut app = board_app();
+        app.tab = SessionTab::Conversation;
         app.agents[0].session.records = std::rc::Rc::new(
             (0..30)
                 .map(|i| Record {
@@ -1477,6 +1837,7 @@ mod tests {
 
         // The session details overflow their band (right border col 119).
         let mut app = board_app();
+        app.tab = SessionTab::Conversation;
         app.sess_back = 2;
         let buf = render_buffer(&mut app, 120, 40);
         assert!(thumb_on(&buf, 119, 1, 8), "no session thumb on overflow");
@@ -1752,7 +2113,7 @@ mod tests {
     }
 
     #[test]
-    fn braces_show_earlier_transcripts_and_return_to_live() {
+    fn brackets_show_earlier_transcripts_and_return_to_live() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("e.jsonl");
         std::fs::write(
@@ -1772,12 +2133,139 @@ mod tests {
             id: "e1".into(),
         }];
         let live = app.agents[app.sel].session.path.clone();
-        assert!(!app.on_key(KeyEvent::new(KeyCode::Char('}'), KeyModifiers::SHIFT)));
+        assert!(!app.on_key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::SHIFT)));
         assert_eq!(app.conversation().records[0].text, "earlier prompt");
         assert_eq!(app.labels[&app.earlier[0].path], "earlier prompt");
-        app.on_key(KeyEvent::new(KeyCode::Char('{'), KeyModifiers::SHIFT));
+        app.on_key(KeyEvent::new(KeyCode::Char('['), KeyModifiers::SHIFT));
         assert_eq!(app.hist_sel, None);
         assert_eq!(app.conversation().path, live);
+    }
+
+    #[test]
+    fn braces_switch_session_tabs() {
+        let mut app = board_app();
+        assert_eq!(app.tab, SessionTab::Kanban);
+        app.on_key(KeyEvent::new(KeyCode::Char('}'), KeyModifiers::SHIFT));
+        assert_eq!(app.tab, SessionTab::Conversation);
+        app.on_key(KeyEvent::new(KeyCode::Char('{'), KeyModifiers::SHIFT));
+        assert_eq!(app.tab, SessionTab::Kanban);
+    }
+
+    #[test]
+    fn kanban_board_mirrors_all_agents_across_projects() {
+        // Regression: the board used to scope to the selected agent's
+        // project, so a working agent elsewhere (psmem) never appeared.
+        let mut app = board_app();
+        app.agents.push(agent("psmem", "s4", 4, "/app/contrib/psmem", State::Working));
+        app.rebuild_tickets();
+        let by_status = |s: kanban::Status| {
+            app.tickets.iter().filter(|t| t.status == s).count()
+        };
+        assert_eq!(app.tickets.len(), 4);
+        assert_eq!(by_status(kanban::Status::Open), 2);
+        assert_eq!(by_status(kanban::Status::Pending), 2);
+        assert!(app.tickets.iter().any(|t| t.key == "s4"));
+    }
+
+    #[test]
+    fn kanban_tab_is_the_default_and_draws_its_columns() {
+        let mut app = board_app();
+        app.tickets = app.agents.iter().map(kanban::Ticket::from_agent).collect();
+        app.kanban_sel = Some(app.tickets[0].id.clone());
+        let lines = render(&mut app, 150, 40);
+        let text = lines.join("\n");
+        assert!(text.contains("Kanban"), "no Kanban tab pill:\n{text}");
+        assert!(text.contains("Conversation"), "no Conversation tab pill:\n{text}");
+        assert!(text.contains("OPEN [1]"), "no OPEN column:\n{text}");
+        assert!(text.contains("PENDING [2]"), "no PENDING column:\n{text}");
+        assert!(text.contains("CLOSED [0]"), "no CLOSED column:\n{text}");
+    }
+
+    #[test]
+    fn kanban_arrows_walk_columns_and_enter_opens_the_agent() {
+        let mut app = board_app();
+        app.tickets = app.agents.iter().map(kanban::Ticket::from_agent).collect();
+        app.kanban_sel = Some(app.tickets[0].id.clone());
+        app.focus = Focus::Conversation;
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        // Open has one card: Down stays, Right crosses to Pending.
+        assert_eq!(app.kanban_sel.as_deref(), Some(app.tickets[0].id.as_str()));
+        app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(app.kanban_sel.as_deref(), Some(app.tickets[1].id.as_str()));
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.tab, SessionTab::Conversation);
+        assert_eq!(app.agents[app.sel].key, "s2");
+    }
+
+    #[test]
+    fn gone_agent_becomes_a_closed_tombstone_after_two_polls() {
+        let mut app = board_app();
+        let prev = app.agents.clone();
+        let next = prev[1..].to_vec();
+        let now = SystemTime::now();
+        app.note_gone(&next, true, now);
+        assert!(app.closed.is_empty());
+        app.agents = next.clone();
+        app.note_gone(&next, true, now);
+        assert_eq!(app.closed.len(), 1);
+        assert_eq!(app.closed[0].key, "s1");
+        assert_eq!(app.closed[0].status, kanban::Status::Closed);
+        // A failed poll never closes a card.
+        let mut app = board_app();
+        app.note_gone(&app.agents[1..].to_vec(), false, now);
+        app.note_gone(&app.agents[1..].to_vec(), false, now);
+        assert!(app.closed.is_empty());
+    }
+
+    #[test]
+    fn closed_tombstones_survive_a_restart_via_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kanban-cache.json");
+        let now = SystemTime::now();
+        let mut app = board_app();
+        app.cache_path = Some(path.clone());
+        let next = app.agents[1..].to_vec();
+        app.note_gone(&next, true, now);
+        app.agents = next.clone();
+        app.note_gone(&next, true, now);
+        assert!(path.exists(), "cache file not written");
+        let mut restarted = board_app();
+        restarted.cache_path = Some(path);
+        restarted.load_cache();
+        assert_eq!(restarted.closed.len(), 1);
+        assert_eq!(restarted.closed[0].key, "s1");
+        assert_eq!(restarted.closed[0].status, kanban::Status::Closed);
+        // With nothing live, the cached closures are the board.
+        restarted.agents = Vec::new();
+        restarted.rebuild_tickets();
+        assert_eq!(restarted.tickets.len(), 1);
+        assert_eq!(restarted.tickets[0].key, "s1");
+    }
+
+    #[test]
+    fn startup_seeding_writes_the_cache_and_persists_earlier_closures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kanban-cache.json");
+        let mut app = board_app();
+        app.cache_path = Some(path.clone());
+        // First board build writes the file even with nothing to seed.
+        app.seed_cache();
+        assert!(path.exists(), "cache file not written at startup");
+        // An earlier-session closure on the board joins the persisted set.
+        app.tickets = vec![kanban::Ticket::from_earlier(
+            crate::source::Kind::Omp,
+            "/app/x/mveek",
+            "/app/x/mveek",
+            &Earlier { path: "/t/old.jsonl".into(), started: None, id: "old".into() },
+        )];
+        app.seed_cache();
+        assert_eq!(app.seeded.len(), 1);
+        let mut restarted = board_app();
+        restarted.cache_path = Some(path);
+        restarted.load_cache();
+        assert_eq!(restarted.seeded.len(), 1);
+        assert_eq!(restarted.seeded[0].id, "omp:/t/old.jsonl");
+        assert!(restarted.closed.is_empty());
     }
 
     #[test]

@@ -14,6 +14,7 @@ MODEL | src/model.rs (fold: agent keys, names)
 STATE | src/status.rs (working / waiting / idle)
 TUI | src/tui/mod.rs package doc (state, keys, poll loop, run) ; then src/tui/view.rs for layout, agent cards, chat and details
 NOTIFY | src/tui/notify.rs (done detection, `notify-send` sender)
+KANBAN | src/tui/kanban.rs (ticket model: statuses, project grouping, dedupe, caps) ; board rendering in src/tui/view.rs `kanban_pane`, tombstones/ticket rebuild in src/tui/mod.rs `note_gone`/`rebuild_tickets` ; CACHE | src/tui/cache.rs (persisted closed tombstones: `default_path`/`load`/`store`, wire-in `App::load_cache`/`save_cache`)
 ICON | assets/go-teams.svg + assets/go-teams.png + assets/go-teams.desktop (installed by install.sh to share/icons + share/applications; notification --icon prefers the PNG)
 TEXT | src/tui/text.rs (clip, one_line, preview, stamp, wrap, fnv1a)
 AVATARS | src/tui/avatar.rs (procedural generator, placement, half blocks)

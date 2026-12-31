@@ -17,7 +17,7 @@ The board (no arguments) shows, for each running session:
 - an agent card named from its working directory, its state badge (`working` / `waiting` / `idle`), short model name, and git checkout (master vs. linked worktree, read from `.git` — never written)
 - its subagents as a subtree under the card, each with its own state and model
 - a procedurally generated avatar per agent — rendered with the Kitty graphics protocol on kitty/Ghostty (auto-detected, with a runtime query fallback), otherwise as half-blocks
-- the selected session's conversation as chat bubbles, with an earlier-sessions selector and session details above it
+- a tabbed session pane: a kanban board across all projects, mirroring the agents pane (Open / Pending / Closed tickets; Closed from agents that finished this run — persisted to a state cache so they survive restarts — and earlier sessions) beside the selected session's conversation as chat bubbles, with an earlier-sessions selector and session details above it
 - a STATS pane (per-model usage shares) beside a TIMELINE of every agent's activity
 
 Sessions appear and exit, and new transcript messages arrive, without a restart (the feed polls every 500 ms). Terminals narrower than 100 columns stack the panes vertically.
@@ -85,7 +85,9 @@ Unknown flags exit with status 2; runtime failures exit 1.
 | `←`/`h`, `→`/`l` | Move selection in the timeline |
 | `c` | Toggle chat pane focus |
 | `Esc` | Back to the agents pane |
-| `{` / `}` | Step through earlier sessions for the selected agent's directory (`}` from the live session enters the list at its newest entry) |
+| `{` / `}` | Switch the session-pane tab (Kanban / Conversation) |
+| `[` / `]` | Step through earlier sessions for the selected agent's directory (`]` from the live session enters the list at its newest entry) |
+| `Enter` (on a kanban card) | Open the ticket in the Conversation tab |
 | `t` | Toggle tool-call display |
 | `a` | Toggle inactive subagents |
 | `n` | Toggle desktop notifications for agents finishing (needs `notify-send`; see `-notify`) |
@@ -95,6 +97,7 @@ Unknown flags exit with status 2; runtime failures exit 1.
 
 | Variable | Effect |
 |---|---|
+| `GO_TEAMS_KANBAN_CACHE` | Kanban cache file path (closed tickets survive restarts); empty disables persistence. Default: `$XDG_STATE_HOME/go-teams/kanban-cache.json` |
 | `NO_COLOR` present, or `TERM=dumb` | Disable colours and styling |
 | `GO_TEAMS_IMAGES=kitty` | Force Kitty graphics for avatars (last resort if auto-detection misses your terminal) |
 
