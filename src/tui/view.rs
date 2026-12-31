@@ -365,8 +365,7 @@ fn session_pane(
     if app.tab == SessionTab::Kanban {
         let body_top = top + 2;
         let body_h = (y + h - 1 - pad_y) - body_top;
-        kanban_pane(app, frame, rect(x + 1 + pad_x, body_top, inner_w, body_h));
-        return Vec::new();
+        return kanban_pane(app, frame, rect(x + 1 + pad_x, body_top, inner_w, body_h));
     }
     let top = top + 2;
     let gap = top + band + pad_y; // blank row between the top band and the conversation
@@ -462,58 +461,52 @@ fn ticket_stamp(t: &kanban::Ticket) -> String {
     full.chars().take(11).collect()
 }
 
-/// Height of one bordered kanban card, borders included: eyebrow, title,
-/// pills/chip row and a filler row when the title takes one line. The
-/// stride adds one blank row between cards.
+/// Height of the tallest bordered kanban card, borders included: eyebrow,
+/// a two-row title and the model/icon row. One-line titles make a card
+/// one row shorter; cards stack with no blank row between them.
 const KANBAN_CARD_H: u16 = 6;
-const KANBAN_CARD_STRIDE: u16 = KANBAN_CARD_H + 1;
 
-/// Fill colour for a pill or initials chip, stable per label text (the
-/// agents pane colours sender names the same way).
-fn pill_color(label: &str) -> u8 {
-    const PALETTE: [u8; 6] = [6, 4, 5, 2, 3, 1];
-    PALETTE[(fnv1a(label) % PALETTE.len() as u32) as usize]
+/// Wrap width for a card title in a `w`-wide column: inside the border
+/// and padding, past the mini avatar and the selected marker.
+fn ticket_title_wrap_w(w: u16, selected: bool) -> i32 {
+    let tw = w.saturating_sub(4) as i32;
+    let indent = if selected { 2 } else { 0 };
+    (tw - (MINI_AVATAR_COLS as i32 + 1) - indent).max(1)
 }
 
-/// Two-letter chip for a card's footer corner: the first letters of the
-/// title's first two words, else the kind. A one-word title gives its
-/// first two letters.
-fn ticket_initials(t: &kanban::Ticket) -> String {
-    let mut out = String::new();
-    for word in t.title.split_whitespace() {
-        match word.chars().find(|c| c.is_alphanumeric()) {
-            Some(c) => out.extend(c.to_uppercase()),
-            None => continue,
-        }
-        if out.len() >= 2 {
-            break;
-        }
-        if word.chars().filter(|c| c.is_alphanumeric()).count() > 1
-            && t.title.split_whitespace().count() == 1
-        {
-            let second = word.chars().filter(|c| c.is_alphanumeric()).nth(1).unwrap();
-            out.extend(second.to_uppercase());
-        }
+/// A card title wrapped over at most two rows, ellipsis on the second
+/// when cut.
+fn ticket_title_lines(t: &kanban::Ticket, wrap_w: i32) -> Vec<String> {
+    let mut lines = wrap(&one_line(&t.title, 0), wrap_w);
+    let cut = lines.len() > 2;
+    lines.truncate(2);
+    if cut {
+        let last = lines.len() - 1;
+        lines[last] = format!("{}…", clip(&lines[last], wrap_w - 1));
     }
-    if out.is_empty() {
-        out = t.kind.as_str().chars().take(2).collect::<String>().to_uppercase();
-    }
-    out.chars().take(2).collect()
+    lines
+}
+
+/// Height of `t`'s bordered card in a `w`-wide column: borders, eyebrow,
+/// title rows and the model/icon row.
+fn kanban_card_h(t: &kanban::Ticket, w: u16, selected: bool) -> u16 {
+    ticket_title_lines(t, ticket_title_wrap_w(w, selected)).len() as u16 + 4
 }
 
 /// One bordered ticket card at (x, y), `w` columns wide and
-/// [`KANBAN_CARD_H`] rows tall: a dim project eyebrow with the stamp at
-/// its right, the title wrapped over at most two rows, then a row of
-/// label pills (kind, model) with an initials chip at the right — the
-/// reference board's card anatomy, fed only with fields a ticket has.
-/// The selected card gets a cyan border and a green `▸` title.
-fn kanban_card(app: &App, frame: &mut Frame, t: &kanban::Ticket, x: u16, y: u16, w: u16, selected: bool) {
+/// [`kanban_card_h`] rows tall: a dim project eyebrow with the stamp at
+/// its right, the agent's avatar before the title wrapped over at most
+/// two rows, then a row holding the dim model name at the left and the
+/// vendor icon at the right — the reference board's card anatomy, fed
+/// only with fields a ticket has. The selected card gets a cyan border
+/// and a green `▸` title. Returns the avatar and vendor-icon placements.
+fn kanban_card(app: &App, frame: &mut Frame, t: &kanban::Ticket, x: u16, y: u16, w: u16, selected: bool, h: u16) -> Vec<Placement> {
     let border = if selected {
         app.styles.focus_border()
     } else {
         app.styles.dim()
     };
-    let card = Rect::new(x, y, w, KANBAN_CARD_H);
+    let card = Rect::new(x, y, w, h);
     frame.render_widget(
         Block::default()
             .borders(Borders::ALL)
@@ -525,7 +518,7 @@ fn kanban_card(app: &App, frame: &mut Frame, t: &kanban::Ticket, x: u16, y: u16,
     let tx = x + 2;
     let tw = w.saturating_sub(4) as i32;
     if tw < 4 {
-        return;
+        return Vec::new();
     }
     let row = |dy: u16| Rect::new(tx, y + 1 + dy, tw as u16, 1);
     // Eyebrow: project, with the stamp right-aligned when it fits.
@@ -546,16 +539,12 @@ fn kanban_card(app: &App, frame: &mut Frame, t: &kanban::Ticket, x: u16, y: u16,
         spans.push(Span::styled(stamp, app.styles.dim()));
     }
     draw_line(frame, row(0), Line::from(spans));
-    // Title: at most two wrapped rows, ellipsis on the second when cut.
-    let indent = if selected { 2 } else { 0 };
-    let wrap_w = (tw - indent).max(1);
-    let mut title_lines = wrap(&one_line(&t.title, 0), wrap_w);
-    let cut = title_lines.len() > 2;
-    title_lines.truncate(2);
-    if cut {
-        let last = title_lines.len() - 1;
-        title_lines[last] = format!("{}…", clip(&title_lines[last], wrap_w - 1));
-    }
+    // Title: the agent's mini avatar (keyed by cwd base, as in the
+    // conversation bubbles) before the first title row; both title rows
+    // indent past it. The title wraps over at most two rows, ellipsis on
+    // the second when cut.
+    let avatar_w = MINI_AVATAR_COLS as i32 + 1;
+    let title_lines = ticket_title_lines(t, ticket_title_wrap_w(w, selected));
     let title_style = if selected {
         app.styles.selected_title()
     } else {
@@ -567,50 +556,68 @@ fn kanban_card(app: &App, frame: &mut Frame, t: &kanban::Ticket, x: u16, y: u16,
         } else {
             line.clone()
         };
-        draw_line(frame, row(1 + i as u16), Line::from(Span::styled(text, title_style)));
+        draw_line(
+            frame,
+            Rect::new(
+                tx + avatar_w as u16,
+                y + 2 + i as u16,
+                (tw - avatar_w).max(0) as u16,
+                1,
+            ),
+            Line::from(Span::styled(text, title_style)),
+        );
     }
-    // Pills row under the title: kind and model labels, initials chip right.
+    // Model/icon row under the title: the model name in plain dim text
+    // at the left, the vendor icon in the last cells at the right (one
+    // gap cell before it).
     let pill_dy = 1 + title_lines.len() as u16;
-    let initials = ticket_initials(t);
-    let chip = format!(" {initials} ");
-    let chip_w = display_width(&chip);
-    let show_chip = tw as usize > chip_w + 4;
-    let avail = if show_chip {
-        tw as usize - chip_w - 1
-    } else {
-        tw as usize
-    };
-    let labels: Vec<&str> = if t.model.is_empty() {
-        vec![t.kind.as_str()]
-    } else {
-        vec![t.kind.as_str(), t.model.as_str()]
-    };
+    let avail = (tw as usize).saturating_sub(ICON_COLS as usize + 1);
     let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut used = 0usize;
-    for label in &labels {
-        let sep = usize::from(used > 0);
-        let mut text = (*label).to_string();
-        let mut pill_w = sep + display_width(&text) + 2;
-        if used + pill_w > avail {
-            let room = avail.saturating_sub(used + sep + 2);
-            if room < 3 {
-                continue;
+    if !t.model.is_empty() {
+        let mut text = t.model.clone();
+        let mut text_w = display_width(&text);
+        if text_w > avail {
+            if avail >= 3 {
+                text = format!("{}…", clip(&text, avail as i32 - 1));
+                text_w = display_width(&text);
+            } else {
+                text_w = 0;
             }
-            text = format!("{}…", clip(&text, room as i32 - 1));
-            pill_w = sep + display_width(&text) + 2;
         }
-        if sep > 0 {
-            spans.push(Span::raw(" "));
+        if text_w > 0 {
+            spans.push(Span::styled(text, app.styles.dim()));
         }
-        spans.push(Span::styled(format!(" {text} "), app.styles.fill_text(pill_color(label))));
-        used += pill_w;
-    }
-    if show_chip {
-        spans.push(Span::raw(" ".repeat((tw as usize - used - chip_w).saturating_sub(1))));
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(chip, app.styles.fill_text(pill_color(&t.title))));
     }
     draw_line(frame, row(pill_dy), Line::from(spans));
+    let mut imgs = avatar::place_in(
+        &[Slot {
+            name: crate::source::base(&t.cwd).to_string(),
+            x: 0,
+            y: 0,
+            cols: MINI_AVATAR_COLS,
+            rows: MINI_AVATAR_ROWS,
+        }],
+        tx as i32,
+        (y + 2) as i32,
+        tw,
+        MINI_AVATAR_ROWS,
+        &app.pics,
+    );
+    imgs.extend(avatar::place_in(
+        &[Slot {
+            name: icon::name(t.kind),
+            x: tw - ICON_COLS,
+            y: 0,
+            cols: ICON_COLS,
+            rows: ICON_ROWS,
+        }],
+        tx as i32,
+        (y + 1 + pill_dy) as i32,
+        tw,
+        1,
+        &app.pics,
+    ));
+    imgs
 }
 
 /// Base name of a ticket's project path, for card meta lines.
@@ -622,10 +629,10 @@ fn project_base(p: &str) -> &str {
 /// CLOSED columns of bordered cards across all projects (see
 /// [`kanban_card`]). Each column windows around the selected card;
 /// narrow columns or a short pane fall back to the compact two-line
-/// cards (title, model · project · stamp).
-fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) {
+/// cards (title, vendor icon + model · project · stamp on the meta row).
+fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
     if area.is_empty() || area.height < 3 || area.width < 12 {
-        return;
+        return Vec::new();
     }
     let projects: std::collections::HashSet<&str> =
         app.tickets.iter().map(|t| t.project.as_str()).collect();
@@ -649,16 +656,20 @@ fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) {
                 app.styles.dim(),
             )),
         );
-        return;
+        return Vec::new();
     }
+    let mut imgs = Vec::new();
     let cols = kanban::columns(&app.tickets);
     let gap: u16 = 2;
     let col_w = ((area.width - 2 * gap) / 3).max(1);
     let cards_top = area.y + 2;
     let avail_h = (area.y + area.height).saturating_sub(cards_top);
-    let compact = col_w < 14 || avail_h < 2 * KANBAN_CARD_STRIDE;
-    let stride: u16 = if compact { 2 } else { KANBAN_CARD_STRIDE };
-    let visible = (avail_h / stride).max(1) as usize;
+    let compact = col_w < 14 || avail_h < 2 * (KANBAN_CARD_H + 1);
+    let visible = if compact {
+        (avail_h / 2).max(1) as usize
+    } else {
+        usize::MAX
+    };
     for (i, status) in TicketStatus::ALL.iter().enumerate() {
         let x = area.x + i as u16 * (col_w + gap);
         let w = if i == 2 {
@@ -693,12 +704,40 @@ fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) {
         let sel_row = app.kanban_sel.as_deref().and_then(|id| {
             cols[i].iter().position(|t| t.id == id)
         });
-        let start = match sel_row {
-            Some(r) if visible > 0 && r >= visible => r + 1 - visible,
-            _ => 0,
+        // Full cards stack at their own heights with no gap; window
+        // upward from the selected card so it stays fully visible.
+        let heights: Vec<u16> = if compact {
+            Vec::new()
+        } else {
+            cols[i]
+                .iter()
+                .map(|t| {
+                    let sel = app.kanban_sel.as_deref() == Some(t.id.as_str());
+                    kanban_card_h(t, w, sel)
+                })
+                .collect()
         };
-        for (n, t) in cols[i].iter().skip(start).take(visible.max(1)).enumerate() {
-            let y = cards_top + stride * n as u16;
+        let start = if compact {
+            match sel_row {
+                Some(r) if r >= visible => r + 1 - visible,
+                _ => 0,
+            }
+        } else {
+            let mut start = sel_row.unwrap_or(0);
+            if let Some(r) = sel_row {
+                let mut used = heights[r];
+                while start > 0 && used + heights[start - 1] <= avail_h {
+                    used += heights[start - 1];
+                    start -= 1;
+                }
+            }
+            start
+        };
+        let mut y = cards_top;
+        for (n, t) in cols[i].iter().enumerate().skip(start) {
+            if compact && n - start >= visible {
+                break;
+            }
             if y >= area.y + area.height {
                 break;
             }
@@ -709,38 +748,76 @@ fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) {
                 } else {
                     app.styles.bold()
                 };
+                // Mini avatar before the title, as on subagent rows.
                 let title = if selected {
                     format!("▸ {}", t.title)
                 } else {
                     t.title.clone()
                 };
+                let title = format!("{} {title}", " ".repeat(MINI_AVATAR_COLS as usize));
                 draw_line(
                     frame,
                     Rect::new(x, y, w, 1),
                     Line::from(Span::styled(clip(&title, w as i32), title_style)),
                 );
+                imgs.extend(avatar::place_in(
+                    &[Slot {
+                        name: crate::source::base(&t.cwd).to_string(),
+                        x: 0,
+                        y: 0,
+                        cols: MINI_AVATAR_COLS,
+                        rows: MINI_AVATAR_ROWS,
+                    }],
+                    x as i32,
+                    y as i32,
+                    w as i32,
+                    1,
+                    &app.pics,
+                ));
                 if y + 1 < area.y + area.height {
-                    let meta = if t.model.is_empty() {
-                        t.kind.as_str().to_string()
+                    // Vendor icon in the first cells of the meta row; the
+                    // model (when present) is its text, not the kind name.
+                    let mut meta = if t.model.is_empty() {
+                        project_base(&t.project).to_string()
                     } else {
-                        t.model.clone()
+                        format!("{} · {}", t.model, project_base(&t.project))
                     };
-                    let mut meta = format!("{meta} · {}", project_base(&t.project));
                     let when = ticket_stamp(t);
                     if !when.is_empty() {
                         meta = format!("{meta} · {when}");
                     }
+                    let text = format!("{} {meta}", " ".repeat(ICON_COLS as usize));
                     draw_line(
                         frame,
                         Rect::new(x, y + 1, w, 1),
-                        Line::from(Span::styled(clip(&meta, w as i32), app.styles.dim())),
+                        Line::from(Span::styled(clip(&text, w as i32), app.styles.dim())),
                     );
+                    imgs.extend(avatar::place_in(
+                        &[Slot {
+                            name: icon::name(t.kind),
+                            x: 0,
+                            y: 0,
+                            cols: ICON_COLS,
+                            rows: ICON_ROWS,
+                        }],
+                        x as i32,
+                        (y + 1) as i32,
+                        w as i32,
+                        1,
+                        &app.pics,
+                    ));
                 }
-            } else if y + KANBAN_CARD_H <= area.y + area.height {
-                kanban_card(app, frame, t, x, y, w, selected);
+            } else {
+                let h = heights[n];
+                if y + h > area.y + area.height {
+                    break;
+                }
+                imgs.extend(kanban_card(app, frame, t, x, y, w, selected, h));
             }
+            y += if compact { 2 } else { heights[n] };
         }
     }
+    imgs
 }
 
 /// Columns the agents pane needs for the longest name-plus-model row

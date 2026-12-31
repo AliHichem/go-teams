@@ -1014,16 +1014,33 @@ impl App {
         for ag in &self.agents {
             sub_names(&ag.subs, &mut dirs);
         }
+        // Kanban card avatars are keyed alike, including tickets whose
+        // agent is no longer live (tombstones, earlier sessions).
+        dirs.extend(
+            self.tickets
+                .iter()
+                .map(|t| crate::source::base(&t.cwd).to_string()),
+        );
         for dir in dirs {
             if !self.pics.iter().any(|p| p.name == dir) {
                 let id = (self.id_base << 24) | (self.pics.len() as u32 + 1);
                 self.pics.push(avatar::generate(&dir, id));
             }
         }
-        // Vendor icons before agent names, one picture per kind present.
-        let mut kinds: Vec<crate::source::Kind> =
-            self.agents.iter().map(|a| a.kind).collect();
-        kinds.dedup();
+        // Vendor icons before agent names and on kanban cards, one picture
+        // per kind present among live agents or tickets (a tombstone's
+        // kind may have no live agent left).
+        let mut kinds: Vec<crate::source::Kind> = Vec::new();
+        for kind in self
+            .agents
+            .iter()
+            .map(|a| a.kind)
+            .chain(self.tickets.iter().map(|t| t.kind))
+        {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
         for kind in kinds {
             let name = icon::name(kind);
             if !self.pics.iter().any(|p| p.name == name) {
@@ -2336,7 +2353,7 @@ mod tests {
     }
 
     #[test]
-    fn kanban_cards_are_bordered_with_pills_and_initials() {
+    fn kanban_cards_are_bordered_with_model_and_icon() {
         let mut app = board_app();
         app.tickets = app.agents.iter().map(kanban::Ticket::from_agent).collect();
         app.tickets[0].model = "muse-ember".into();
@@ -2351,18 +2368,67 @@ mod tests {
             })
             .collect();
         let text = lines.join("\n");
-        // Rounded card border, project eyebrow, kind + model pills, chip.
+        // Rounded card border, project eyebrow, dim model name, vendor
+        // icon at the right of its row — no kind text, no initials chip.
         assert!(text.contains('╭'), "no card border:\n{text}");
         assert!(text.contains("↑ mveek"), "no project eyebrow:\n{text}");
-        assert!(text.contains(" omp "), "no kind pill:\n{text}");
-        assert!(text.contains(" muse-ember "), "no model pill:\n{text}");
-        assert!(text.contains(" RM "), "no initials chip:\n{text}");
-        // The pills/chip carry a fill background, not the default.
-        let pill_row = line_of(&lines, " omp ").expect("pill row");
-        let filled = (0..buf.area.width).any(|x| {
-            fg(x, pill_row as u16).is_some_and(|(_, bg)| bg != ratatui::style::Color::Reset)
-        });
-        assert!(filled, "pills have no fill background");
+        assert!(!text.contains(" omp "), "kind shown as text, not icon:\n{text}");
+        assert!(text.contains("muse-ember"), "no model name:\n{text}");
+        assert!(!text.contains(" RM "), "initials chip still drawn:\n{text}");
+        let pill_row = line_of(&lines, "muse-ember").expect("pill row");
+        let model_x = lines[pill_row][..lines[pill_row].find("muse-ember").unwrap()]
+            .chars()
+            .count() as u16;
+        // The vendor icon is placed on the model row, right of the model
+        // (the rightmost such placement: the Open card shares the row).
+        let icon = app
+            .placements()
+            .iter()
+            .filter(|p| p.name == "icon:omp" && p.row == pill_row as u16)
+            .max_by_key(|p| p.col)
+            .expect("no vendor icon on kanban model row");
+        assert_eq!((icon.cols, icon.rows), (2, 1));
+        assert!(
+            icon.col > model_x + "muse-ember".len() as u16,
+            "vendor icon not right of the model: col {} model_x {model_x}",
+            icon.col
+        );
+        // The agent's mini avatar (2×1, as in conversation bubbles) sits
+        // before the card title in the session pane; the agents pane
+        // keeps its 4×2 placement for "mveek".
+        let card_avatars: Vec<_> = app
+            .placements()
+            .iter()
+            .filter(|p| p.name == "mveek" && p.cols == 2 && p.rows == 1 && p.col > 40)
+            .collect();
+        assert_eq!(card_avatars.len(), 1, "kanban mini avatar");
+        assert_eq!(
+            app.placements()
+                .iter()
+                .filter(|p| p.name == "mveek" && p.cols == 4 && p.rows == 2)
+                .count(),
+            1,
+            "agents-pane avatar grew or moved"
+        );
+        // The model name itself is plain dim text, no fill.
+        assert_eq!(
+            fg(model_x, pill_row as u16).map(|(_, bg)| bg),
+            Some(ratatui::style::Color::Reset),
+            "model name still filled"
+        );
+        // One-line title: the card is five rows tall (borders, eyebrow,
+        // title, model row) and the next card starts directly below it,
+        // no blank row between tickets.
+        assert!(
+            lines[pill_row + 1].contains('╰'),
+            "no card bottom border under the model row:\n{}",
+            lines[pill_row + 1]
+        );
+        assert!(
+            lines[pill_row + 2].contains('╭'),
+            "next card not directly below:\n{}",
+            lines[pill_row + 2]
+        );
     }
 
     #[test]
