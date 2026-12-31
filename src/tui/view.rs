@@ -809,7 +809,7 @@ fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
 /// to its content and hand the rest to the session pane.
 fn agents_need(app: &App) -> i32 {
     fn sub_need(s: &crate::model::Sub, depth: i32) -> i32 {
-        let model = short_model(&s.model);
+        let model = model_initials(&s.model);
         let reserve = if model.is_empty() {
             0
         } else {
@@ -835,7 +835,7 @@ fn agents_need(app: &App) -> i32 {
         .agents
         .iter()
         .map(|ag| {
-            let model = short_model(&ag.model);
+            let model = model_initials(&ag.model);
             let reserve = if model.is_empty() {
                 0
             } else {
@@ -888,7 +888,12 @@ fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
             .iter()
             .map(|a| sub_count(&a.subs, app.show_inactive))
             .sum();
-        let cards_h = CARD_H * app.agents.len() as i32 + extra + CHROME_H;
+        // Legend rows past the bottom padding shrink the cards area, so
+        // the stacked pane grows by them.
+        let legend_extra = pane_legend_fit(app, width - 2 * BOX_PAD_X as i32)
+            .map(|(_, _, h)| (h - BOX_PAD_Y as i32 + 1).max(0))
+            .unwrap_or(0);
+        let cards_h = CARD_H * app.agents.len() as i32 + extra + legend_extra + CHROME_H;
         return (width, cards_h.min(h / 2).max(CHROME_H + 1));
     }
     let cap = AGENTS_W.min(width * 2 / 5);
@@ -896,9 +901,10 @@ fn agents_pane(app: &App, width: i32, h: i32) -> (i32, i32) {
 }
 
 /// Draws the agents pane at (x, y), w x h: the `AGENTS [n]` title on its first
-/// content row, then one card per agent, with the state legend on the
-/// pane's bottom row at its right end. The pane is a box inset like a
-/// bordered pane (BOX_PAD_X/BOX_PAD_Y) but draws no border and no box title.
+/// content row, then one card per agent, with a single borderless legend
+/// (model initials, a divider, then the states) right-aligned at the
+/// very bottom right. The pane is a box inset like a bordered pane
+/// (BOX_PAD_X/BOX_PAD_Y) but draws no border and no box title.
 /// When the cards overflow, the pane's right column is drawn as a rule
 /// carrying the scrollbar; otherwise that column stays blank. Returns the
 /// cards' avatar placements.
@@ -920,23 +926,38 @@ fn agent_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) -> V
             app.styles.title(),
         )),
     );
-    let cards = Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(1));
+    // The legend sits at the very bottom right, its last row one row
+    // above the pane's last row — just above the conversation pane's
+    // lower border beside it. Of the bottom padding rows only the one
+    // the legend ends on is free; legend rows beyond it come out of
+    // the cards area's bottom. A legend that would reach the title
+    // row (short pane) is not drawn and reserves nothing.
+    let legend = pane_legend_fit(app, inner.width as i32);
+    let legend_top = legend
+        .as_ref()
+        .map(|(_, _, h)| area.y as i32 + area.height as i32 - *h - 1);
+    let legend_fits = legend_top.is_some_and(|top| top > inner.y as i32);
+    let legend_reserve = if legend_fits {
+        (legend.as_ref().unwrap().2 - BOX_PAD_Y as i32 + 1).max(0)
+    } else {
+        0
+    };
+    let cards = Rect::new(
+        inner.x,
+        inner.y + 1,
+        inner.width,
+        inner.height.saturating_sub(1 + legend_reserve as u16),
+    );
     let (imgs, start, visible) = agent_cards(app, frame, cards);
-    // The state legend sits on the pane's bottom row (in the bottom
-    // padding, below the cards), right-aligned to the inner right edge.
-    let legend = status_legend(app);
-    let legend_w = display_width(&legend.1) as i32;
-    if legend_w <= inner.width as i32 {
-        draw_line(
-            frame,
-            rect(
-                inner.x as i32 + inner.width as i32 - legend_w,
-                area.y as i32 + area.height as i32 - 1,
-                legend_w,
-                1,
-            ),
-            legend.0,
+    if legend_fits {
+        let (lines, legend_w, legend_h) = legend.unwrap();
+        let legend_area = rect(
+            inner.x as i32 + inner.width as i32 - legend_w,
+            legend_top.unwrap(),
+            legend_w,
+            legend_h,
         );
+        frame.render_widget(Paragraph::new(lines), legend_area);
     }
     if app.agents.len() > visible {
         let right = Rect::new(area.right() - 1, area.y, 1, area.height);
@@ -1245,7 +1266,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 // left column (aligned with the cards), the mini avatar
                 // (2x1) further right, then the name, then the model
                 // right after it. Blue marks subagents.
-                let model = short_model(model);
+                let model = model_initials(model);
                 let selected_sub = app
                     .sub_sel
                     .as_deref()
@@ -1276,7 +1297,13 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                 };
                 let name_w = (avail - right_w - depth_pad).max(0);
                 let name_text = clip(name, name_w);
-                let name_gap = (name_w - display_width(&name_text) as i32).max(0);
+                // No padding before the model: it sits right after the
+                // name. Padding only stretches a model-less row.
+                let name_gap = if model.is_empty() {
+                    (name_w - display_width(&name_text) as i32).max(0)
+                } else {
+                    0
+                };
                 let mut spans = vec![Span::styled(
                     format!(
                         "{}{}{}",
@@ -1373,7 +1400,7 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     // The model follows the name after two spaces; on a
                     // pane narrower than the content, name and model split
                     // the remaining width and clip.
-                    let model_text = short_model(&ag.model);
+                    let model_text = model_initials(&ag.model);
                     let model_reserve = if model_text.is_empty() {
                         0
                     } else {
@@ -1387,7 +1414,14 @@ fn agent_cards(app: &App, frame: &mut Frame, area: Rect) -> (Vec<Placement>, usi
                     };
                     let avail = (remaining - right_w).max(0);
                     let name_text = clip(&ag.name, avail);
-                    let gap = (avail - display_width(&name_text) as i32).max(0);
+                    // No padding before the model: it follows the name
+                    // after two spaces at any pane width. Padding only
+                    // stretches a model-less row.
+                    let gap = if model_text.is_empty() {
+                        (avail - display_width(&name_text) as i32).max(0)
+                    } else {
+                        0
+                    };
                     let title_style = if selected {
                         app.styles.selected_title()
                     } else {
@@ -1528,15 +1562,54 @@ fn has_visible_subs(subs: &[crate::model::Sub], show: bool) -> bool {
         .any(|s| visible_sub(s, show) || has_visible_subs(&s.subs, show))
 }
 
-/// The model label for the cards column: the part after the last `/`
-/// (`opencode-go/muse-ember-1.1` → `muse-ember-1.1`), truncated to 18
-/// columns. Empty when the agent has no model yet.
-fn short_model(model: &str) -> String {
+/// Initials label for a model name: the provider prefix (before the
+/// last `/`) is dropped, each word chunk contributes its first letter
+/// uppercased, and any version chunks follow after a `-`, joined with
+/// `.` (`opencode-go/muse-ember-1.1` → `ME-1.1`, `claude-haiku-5-5` →
+/// `CH-5.5`). A chunk mixing letters and a version (`qwen3.7`) gives
+/// its letter plus the embedded version; a chunk starting with a
+/// digit is a version chunk whole (`70b`). Empty when the agent has
+/// no model yet.
+fn model_initials(model: &str) -> String {
     if model.is_empty() {
         return String::new();
     }
     let base = model.rsplit('/').next().unwrap_or(model);
-    clip(base, 18)
+    let mut initials = String::new();
+    let mut version: Vec<&str> = Vec::new();
+    for part in base.split('-').filter(|p| !p.is_empty()) {
+        let alpha_len = part
+            .find(|c: char| !c.is_alphabetic())
+            .unwrap_or(part.len());
+        let (alpha, rest) = part.split_at(alpha_len);
+        if alpha.is_empty() {
+            let v = part.trim_matches('.');
+            if part.starts_with(|c: char| c.is_ascii_digit()) && !v.is_empty() {
+                version.push(v);
+            }
+            continue;
+        }
+        if let Some(c) = alpha.chars().next() {
+            initials.extend(c.to_uppercase());
+        }
+        if !rest.is_empty() {
+            let vlen = rest
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(rest.len());
+            let v = rest[..vlen].trim_matches('.');
+            if !v.is_empty() {
+                version.push(v);
+            }
+        }
+    }
+    if initials.is_empty() {
+        return version.join(".");
+    }
+    if version.is_empty() {
+        initials
+    } else {
+        format!("{initials}-{}", version.join("."))
+    }
 }
 
 /// Whether a subagent's row shows: always for working/waiting, for
@@ -1718,19 +1791,44 @@ fn stats_pane(app: &App, frame: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
             clip(&format!("total {} {unit}", fmt_num(total)), iw),
             app.styles.dim(),
         )));
-        for (model, v) in &rows {
-            let pct = (v * 100 / total) as u32;
-            let bar_n = ((pct as usize) * 5 / 100).max(1).min(5);
-            let bar: String = "█".repeat(bar_n) + &"░".repeat(5 - bar_n);
-            let name_w = (iw - 17).max(4);
-            let name = clip(model, name_w);
+        // The label field is sized by the widest suffix (` 75% 300`), so
+        // every bar aligns and the label gets all remaining columns: at
+        // narrow widths the full name clips after the initials.
+        let items: Vec<(String, String, String, String)> = rows
+            .iter()
+            .map(|(model, v)| {
+                let pct = (v * 100 / total) as u32;
+                let bar_n = ((pct as usize) * 5 / 100).max(1).min(5);
+                let bar: String = "█".repeat(bar_n) + &"░".repeat(5 - bar_n);
+                let initials = model_initials(model);
+                let label = if initials.is_empty() {
+                    model.clone()
+                } else {
+                    format!("{initials} {model}")
+                };
+                (
+                    model.clone(),
+                    label,
+                    bar,
+                    format!(" {pct}% {}", fmt_num(*v)),
+                )
+            })
+            .collect();
+        let suffix_w = items
+            .iter()
+            .map(|(_, _, _, s)| display_width(s) as i32)
+            .max()
+            .unwrap_or(0);
+        let label_w = (iw - 5 - suffix_w).max(4);
+        for (model, label, bar, suffix) in &items {
+            let name = clip(label, label_w);
             lines.push(Line::from(vec![
                 Span::styled(
-                    format!("{name:<width$}", width = name_w as usize),
+                    format!("{name:<width$}", width = label_w as usize),
                     app.styles.fg(sender_colour(model)),
                 ),
-                Span::styled(bar, app.styles.fg(sender_colour(model))),
-                Span::raw(format!(" {pct}% {}", fmt_num(*v))),
+                Span::styled(bar.clone(), app.styles.fg(sender_colour(model))),
+                Span::raw(suffix.clone()),
             ]));
         }
     }
@@ -2022,24 +2120,147 @@ fn status_icon(s: State, tick: usize) -> &'static str {
     }
 }
 
-/// The agents pane's bottom-right state legend: a coloured icon and dim
-/// label per state, the working one following the spinner. Also returns
-/// the plain text so the caller can size and place it right-aligned.
-fn status_legend(app: &App) -> (Line<'static>, String) {
-    let icon = status_icon(State::Working, app.spin);
-    let plain = format!("{icon} working ● waiting ○ idle ✓ done");
+/// The agents pane's single legend, top to bottom: the model-initials
+/// lines, a divider, then one vertical line per state at the bottom
+/// (coloured icon, dim label, the working one following the spinner).
+/// Every line is padded to the widest line so the text right-aligns.
+/// With no models there is no model section and no divider. Returns
+/// the lines and the widest plain line width.
+fn pane_legend(app: &App, avail_w: i32) -> (Vec<Line<'static>>, i32) {
     let dim = app.styles.dim();
-    let line = Line::from(vec![
-        Span::styled(format!("{icon} "), status_style(app, State::Working)),
-        Span::styled("working ", dim),
-        Span::styled("● ", status_style(app, State::Waiting)),
-        Span::styled("waiting ", dim),
-        Span::styled("○ ", status_style(app, State::Idle)),
-        Span::styled("idle ", dim),
-        Span::styled("✓ ", status_style(app, State::Done)),
-        Span::styled("done", dim),
-    ]);
-    (line, plain)
+    let states = [
+        (State::Working, "working"),
+        (State::Waiting, "waiting"),
+        (State::Idle, "idle"),
+        (State::Done, "done"),
+    ];
+    let mut content_w: i32 = 0;
+    for (state, label) in states {
+        let glyph = status_icon(state, app.spin);
+        content_w = content_w.max(display_width(&format!("{glyph} {label}")) as i32);
+    }
+    let model_lines = model_legend_lines(app, avail_w);
+    for line in &model_lines {
+        content_w = content_w.max(display_width(line) as i32);
+    }
+    // Every line is padded on the left to the widest line: the text is
+    // right-aligned, flush at the right edge.
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if !model_lines.is_empty() {
+        for l in &model_lines {
+            let pad = content_w - display_width(l) as i32;
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(pad.max(0) as usize)),
+                Span::styled(l.clone(), dim),
+            ]));
+        }
+        lines.push(Line::from(Span::styled(
+            "─".repeat(content_w as usize),
+            dim,
+        )));
+    }
+    for (state, label) in states {
+        let glyph = status_icon(state, app.spin);
+        let pad = content_w - display_width(&format!("{glyph} {label}")) as i32;
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(pad.max(0) as usize)),
+            Span::styled(format!("{glyph} "), status_style(app, state)),
+            Span::styled(label, dim),
+        ]));
+    }
+    (lines, content_w)
+}
+
+/// The legend for an agents pane `inner_w` columns wide, as
+/// `(lines, width, height)`. `None` when even the status lines do not
+/// fit the width.
+fn pane_legend_fit(app: &App, inner_w: i32) -> Option<(Vec<Line<'static>>, i32, i32)> {
+    if inner_w <= 0 {
+        return None;
+    }
+    let (lines, content_w) = pane_legend(app, inner_w);
+    let h = lines.len() as i32;
+    (content_w <= inner_w).then_some((lines, content_w, h))
+}
+
+/// The agents pane's model legend lines: one `ME-1.1 = muse-ember-1.1`
+/// entry per distinct model among the agents and their subagents
+/// (first-seen order, provider prefix dropped from the full name),
+/// wrapped at `width` columns and capped at three rows, with a
+/// `+n more` entry when more models than fit remain.
+fn model_legend_lines(app: &App, width: i32) -> Vec<String> {
+    const MAX_ROWS: usize = 3;
+    fn collect(model: &str, seen: &mut Vec<(String, String)>) {
+        if model.is_empty() {
+            return;
+        }
+        let base = model.rsplit('/').next().unwrap_or(model);
+        let initials = model_initials(model);
+        if initials.is_empty() || base.is_empty() {
+            return;
+        }
+        let key = (initials, base.to_string());
+        if !seen.contains(&key) {
+            seen.push(key);
+        }
+    }
+    fn walk(subs: &[crate::model::Sub], seen: &mut Vec<(String, String)>) {
+        for s in subs {
+            collect(&s.model, seen);
+            walk(&s.subs, seen);
+        }
+    }
+    fn wrap(entries: &[String], width: i32) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for e in entries {
+            let cand = if cur.is_empty() {
+                e.clone()
+            } else {
+                format!("{cur} · {e}")
+            };
+            if display_width(&cand) as i32 <= width {
+                cur = cand;
+            } else {
+                if !cur.is_empty() {
+                    lines.push(std::mem::take(&mut cur));
+                }
+                cur = clip(e, width);
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+        lines
+    }
+    if width <= 0 {
+        return Vec::new();
+    }
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for ag in &app.agents {
+        collect(&ag.model, &mut seen);
+        walk(&ag.subs, &mut seen);
+    }
+    let entries: Vec<String> = seen
+        .iter()
+        .map(|(initials, base)| format!("{initials} = {base}"))
+        .collect();
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let lines = wrap(&entries, width);
+    if lines.len() <= MAX_ROWS {
+        return lines;
+    }
+    for keep in (0..entries.len()).rev() {
+        let mut cand: Vec<String> = entries[..keep].to_vec();
+        cand.push(format!("+{} more", entries.len() - keep));
+        let lines = wrap(&cand, width);
+        if lines.len() <= MAX_ROWS {
+            return lines;
+        }
+    }
+    Vec::new()
 }
 
 /// Green when working, amber when waiting, grey otherwise.

@@ -1688,11 +1688,12 @@ mod tests {
             assert_eq!(pane_w(&mut app, w), 40, "width {w}: agents pane width");
         }
         // Long name + model: insets 6 + indent 4 + icon/avatar/vendor 10
-        // + name 22 + model reserve 16 = 58, until the 40% cap bites.
+        // + name 22 + model reserve 8 (2 + `ME-1.1`) = 50, until the
+        // 40% cap bites.
         let mut app = board_app();
         app.agents[0].name = "a-very-long-agent-name".into();
         app.agents[0].model = "opencode-go/muse-ember-1.1".into();
-        assert_eq!(pane_w(&mut app, 240), 58, "wide: agents pane width");
+        assert_eq!(pane_w(&mut app, 240), 50, "wide: agents pane width");
         assert_eq!(pane_w(&mut app, 120), 48, "120: agents pane width");
     }
 
@@ -1864,16 +1865,23 @@ mod tests {
             .iter()
             .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        // The timeline sits right of the 48-column STATS pane, inside its
-        // 4-column padding: the plot is 120 - 48 - 8 (padding) - 14 (gutter)
-        // = 50 cells wide.
+        // The timeline sits right of the STATS pane, inside its
+        // 4-column padding: derive the pane width from the pill's start
+        // column (padding 4 + gutter 14 to its left), so the plot width
+        // tracks whatever width the agents pane sized the stats pane to.
+        let pill_x = lines[lane_row as usize]
+            .chars()
+            .position(|c| c == '◖')
+            .unwrap() as u16;
+        let stats_w = pill_x - 4 - 14;
+        let plot_w = 120 - stats_w as i32 - 8 - 14;
         let xb = view::tl_pos(
             now - Duration::from_secs(60),
             now - Duration::from_secs(600),
             now,
-            50,
+            plot_w,
         );
-        let cap_x = 48u16 + 4 + 14 + xb as u16; // stats pane + padding + gutter + plot
+        let cap_x = pill_x + xb as u16;
         assert_eq!(buf.cell((cap_x, lane_row)).unwrap().symbol(), "◗");
         assert!(
             (cap_x + 1..119u16).all(
@@ -1964,6 +1972,9 @@ mod tests {
     #[test]
     fn stats_pane_shows_model_usage_shares() {
         let mut app = board_app();
+        // A long agent name widens the agents pane (and the stats pane
+        // under it) enough for initials + full model name to fit.
+        app.agents[0].name = "Review mveek a-very-long-agent-name".into();
         app.agents[0]
             .session
             .model_tokens
@@ -1990,23 +2001,25 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains("claude") && l.contains("75%")),
-            "no 75% claude row"
+                .any(|l| l.contains("CH-5.5 claude-haiku-5-5") && l.contains("75%")),
+            "no 75% claude row with initials"
         );
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains("qwen3.7") && l.contains("25%")),
-            "no 25% qwen row"
+                .any(|l| l.contains("QP-3.7 qwen3.7-plus") && l.contains("25%")),
+            "no 25% qwen row with initials"
         );
         // The timeline next to it is borderless: its lane row does not start
-        // with a border glyph at the pane's left edge (col 48).
+        // with a border glyph at the stats pane's right edge.
         let buf = render_buffer(&mut app, 120, 40);
         let lane_row = lines
             .iter()
             .position(|l| l.contains("mveek") && l.contains('◖'))
             .unwrap() as u16;
-        assert_ne!(buf.cell((48, lane_row)).unwrap().symbol(), "│");
+        let stats_line = lines.iter().find(|l| l.contains("STATS")).unwrap();
+        let stats_w = stats_line.chars().position(|c| c == '╮').unwrap() as u16 + 1;
+        assert_ne!(buf.cell((stats_w, lane_row)).unwrap().symbol(), "│");
     }
 
     #[test]
@@ -2073,10 +2086,7 @@ mod tests {
         let lines = render(&mut app, 200, 40);
         // Each model sits two spaces after its agent's name on the same
         // line (no fixed column, no gap between name and model).
-        for (name, model) in [
-            ("Review mveek", "muse-ember"),
-            ("Review jon", "claude-haiku"),
-        ] {
+        for (name, model) in [("Review mveek", "ME-1.1"), ("Review jon", "CH-5.5")] {
             let line = lines
                 .iter()
                 .find(|l| l.contains(name))
@@ -2091,6 +2101,67 @@ mod tests {
         }
         assert!(lines.iter().any(|l| l.contains('⣾')));
         assert!(lines.iter().any(|l| l.contains('●')));
+    }
+
+    #[test]
+    fn model_legend_lists_initials_and_full_names() {
+        let mut app = board_app();
+        app.agents[0].model = "opencode-go/muse-ember-1.1".into();
+        app.agents[1].model = "claude-haiku-5-5".into();
+        // A repeat of the first model (provider-prefixed differently)
+        // must not add a second entry.
+        app.agents[2].model = "muse-ember-1.1".into();
+        let lines = render(&mut app, 200, 40);
+        for entry in ["ME-1.1 = muse-ember-1.1", "CH-5.5 = claude-haiku-5-5"] {
+            assert!(
+                lines.iter().any(|l| l.contains(entry)),
+                "no model legend entry {entry:?}"
+            );
+        }
+        let dupes: usize = lines.iter().map(|l| l.matches("ME-1.1 = ").count()).sum();
+        assert_eq!(dupes, 1, "duplicate model legend entry");
+        // The borderless legend sits at the very bottom right: model
+        // entries on top, a divider row, then the states at the bottom.
+        let row_of = |needle: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} row missing"))
+        };
+        assert!(
+            row_of("ME-1.1 = ") < row_of("✓ done"),
+            "model legend not above the state legend"
+        );
+        assert_eq!(
+            row_of("⣾ working"),
+            row_of("CH-5.5 = ") + 2,
+            "no single divider row between models and states"
+        );
+        // Right-aligned: both model lines end in the same column.
+        let end_col = |needle: &str| {
+            let line = &lines[row_of(needle)];
+            let b = line.find(needle).unwrap() + needle.len();
+            line[..b].chars().count()
+        };
+        assert_eq!(
+            end_col("ME-1.1 = muse-ember-1.1"),
+            end_col("CH-5.5 = claude-haiku-5-5"),
+            "model legend lines not right-aligned"
+        );
+        // Right-aligned: after the widest model line only the pane's
+        // right padding (3 columns) separates it from the session border.
+        let ch_line = &lines[row_of("CH-5.5 = ")];
+        let ch_end =
+            ch_line.find("CH-5.5 = claude-haiku-5-5").unwrap() + "CH-5.5 = claude-haiku-5-5".len();
+        let after = &ch_line[ch_end..];
+        let gap = after
+            .find('│')
+            .unwrap_or_else(|| panic!("session border after legend missing: {ch_line:?}"));
+        assert_eq!(
+            after[..gap].chars().count(),
+            3,
+            "model legend not right-aligned in the agents pane: {ch_line:?}"
+        );
     }
 
     #[test]
@@ -2126,28 +2197,67 @@ mod tests {
             cols.windows(2).all(|w| w[0] == w[1]),
             "status icons not in one column: {cols:?}"
         );
-        // The legend sits at the bottom right of the agents pane: inside
-        // the body, right-aligned, and not on the hints line.
-        let (row, legend_line) = lines
+        // The borderless legend sits at the very bottom right of the
+        // agents pane: a vertical entry per state on consecutive rows,
+        // text right-aligned, the last state on the pane's last row.
+        let entries = ["⣾ working", "● waiting", "○ idle", "✓ done"];
+        let rows: Vec<usize> = entries
             .iter()
-            .enumerate()
-            .find(|(_, l)| l.contains("⣾ working"))
-            .expect("legend missing");
-        // Right-aligned: after "done" only the pane's right padding
-        // (3 columns) separates it from the session pane's border.
-        let done_end = legend_line.find("✓ done").unwrap() + "✓ done".len();
-        let after = &legend_line[done_end..];
+            .map(|e| {
+                lines
+                    .iter()
+                    .position(|l| l.contains(e))
+                    .unwrap_or_else(|| panic!("legend entry {e} missing"))
+            })
+            .collect();
+        assert!(
+            rows.windows(2).all(|w| w[1] == w[0] + 1),
+            "state legend not vertical on consecutive rows: {rows:?}"
+        );
+        // Right-aligned: every entry ends in the same column.
+        let end_cols: Vec<usize> = entries
+            .iter()
+            .zip(&rows)
+            .map(|(e, r)| {
+                let line = &lines[*r];
+                let b = line.find(e).unwrap() + e.len();
+                line[..b].chars().count()
+            })
+            .collect();
+        assert!(
+            end_cols.windows(2).all(|w| w[0] == w[1]),
+            "legend entries not right-aligned: {end_cols:?}"
+        );
+        // Right-aligned at the very bottom: after the widest state line
+        // ("⣾ working") only the pane's right padding (3 columns)
+        // separates it from the session border, and "done" sits on the
+        // pane's last body row (the hints line is below it).
+        let working_line = &lines[rows[0]];
+        let work_end = working_line.find("working").unwrap() + "working".len();
+        let after = &working_line[work_end..];
         let gap = after
-            .find(['│', '╰'])
-            .unwrap_or_else(|| panic!("session border after legend missing: {legend_line:?}"));
+            .find('│')
+            .unwrap_or_else(|| panic!("session border after legend missing: {working_line:?}"));
         assert_eq!(
             after[..gap].chars().count(),
             3,
-            "legend not right-aligned in the agents pane: {legend_line:?}"
+            "state legend not right-aligned in the agents pane: {working_line:?}"
+        );
+        // "Done" is one row above the agents pane's last row — just
+        // above the conversation pane's lower border beside it (the
+        // STATS pane below starts two rows on).
+        let stats_row = lines
+            .iter()
+            .position(|l| l.contains("STATS"))
+            .expect("stats pane missing");
+        assert_eq!(
+            rows[3],
+            stats_row - 2,
+            "state legend bottom not just above the conversation pane's lower border"
         );
         assert!(
-            row < lines.len() - 1 && !lines.last().unwrap().contains("waiting"),
-            "legend still on the hints line: {legend_line:?}"
+            rows[3] < lines.len() - 1 && !lines.last().unwrap().contains("waiting"),
+            "legend still on the hints line"
         );
     }
 
@@ -2236,8 +2346,8 @@ mod tests {
             lines.iter().take(12).collect::<Vec<_>>()
         );
         assert!(
-            card_line_of(&lines, "muse-ember-1.1").is_some(),
-            "sub model not drawn on its row"
+            card_line_of(&lines, "ME-1.1").is_some(),
+            "sub model initials not drawn on its row"
         );
     }
 
