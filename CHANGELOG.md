@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-31
+
+### Changed
+
+- Kanban cards are restyled as bordered pill cards: a dim project eyebrow with the stamp, the title, kind/model label pills with an initials chip, and a highlighted border on the selected card.
+
 ## [1.2.1] - 2026-12-31
 
 ### Fixed

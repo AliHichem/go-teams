@@ -428,16 +428,170 @@ fn tab_bar(app: &App) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Ticket stamp for a card's meta line: close time for tombstones, start
-/// for earlier sessions, empty when neither is known.
+/// Ticket stamp for a card's eyebrow row, seconds dropped (`MM-DD HH:MM`):
+/// close time for tombstones, start for earlier sessions, empty when
+/// neither is known.
 fn ticket_stamp(t: &kanban::Ticket) -> String {
-    if let Some(at) = t.closed_at {
-        return stamp_system(Some(at));
+    let full = if let Some(at) = t.closed_at {
+        stamp_system(Some(at))
+    } else {
+        match &t.started {
+            Some(s) => stamp(Some(s)),
+            None => return String::new(),
+        }
+    };
+    full.chars().take(11).collect()
+}
+
+/// Height of one bordered kanban card, borders included: eyebrow, title,
+/// pills/chip row and a filler row when the title takes one line. The
+/// stride adds one blank row between cards.
+const KANBAN_CARD_H: u16 = 6;
+const KANBAN_CARD_STRIDE: u16 = KANBAN_CARD_H + 1;
+
+/// Fill colour for a pill or initials chip, stable per label text (the
+/// agents pane colours sender names the same way).
+fn pill_color(label: &str) -> u8 {
+    const PALETTE: [u8; 6] = [6, 4, 5, 2, 3, 1];
+    PALETTE[(fnv1a(label) % PALETTE.len() as u32) as usize]
+}
+
+/// Two-letter chip for a card's footer corner: the first letters of the
+/// title's first two words, else the kind. A one-word title gives its
+/// first two letters.
+fn ticket_initials(t: &kanban::Ticket) -> String {
+    let mut out = String::new();
+    for word in t.title.split_whitespace() {
+        match word.chars().find(|c| c.is_alphanumeric()) {
+            Some(c) => out.extend(c.to_uppercase()),
+            None => continue,
+        }
+        if out.len() >= 2 {
+            break;
+        }
+        if word.chars().filter(|c| c.is_alphanumeric()).count() > 1
+            && t.title.split_whitespace().count() == 1
+        {
+            let second = word.chars().filter(|c| c.is_alphanumeric()).nth(1).unwrap();
+            out.extend(second.to_uppercase());
+        }
     }
-    match &t.started {
-        Some(s) => stamp(Some(s)),
-        None => String::new(),
+    if out.is_empty() {
+        out = t.kind.as_str().chars().take(2).collect::<String>().to_uppercase();
     }
+    out.chars().take(2).collect()
+}
+
+/// One bordered ticket card at (x, y), `w` columns wide and
+/// [`KANBAN_CARD_H`] rows tall: a dim project eyebrow with the stamp at
+/// its right, the title wrapped over at most two rows, then a row of
+/// label pills (kind, model) with an initials chip at the right — the
+/// reference board's card anatomy, fed only with fields a ticket has.
+/// The selected card gets a cyan border and a green `▸` title.
+fn kanban_card(app: &App, frame: &mut Frame, t: &kanban::Ticket, x: u16, y: u16, w: u16, selected: bool) {
+    let border = if selected {
+        app.styles.focus_border()
+    } else {
+        app.styles.dim()
+    };
+    let card = Rect::new(x, y, w, KANBAN_CARD_H);
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(border),
+        card,
+    );
+    // One padding column inside the border on each side.
+    let tx = x + 2;
+    let tw = w.saturating_sub(4) as i32;
+    if tw < 4 {
+        return;
+    }
+    let row = |dy: u16| Rect::new(tx, y + 1 + dy, tw as u16, 1);
+    // Eyebrow: project, with the stamp right-aligned when it fits.
+    let stamp = ticket_stamp(t);
+    let stamp_w = display_width(&stamp);
+    let eyebrow = format!("↑ {}", project_base(&t.project));
+    let show_stamp = !stamp.is_empty() && (tw as usize) > stamp_w + 4;
+    let eyebrow_w = if show_stamp {
+        tw - stamp_w as i32 - 1
+    } else {
+        tw
+    };
+    let eyebrow = clip(&eyebrow, eyebrow_w);
+    let mut spans = vec![Span::styled(eyebrow.clone(), app.styles.dim())];
+    if show_stamp {
+        let pad = (tw as usize - display_width(&eyebrow) - stamp_w) as u16;
+        spans.push(Span::raw(" ".repeat(pad as usize)));
+        spans.push(Span::styled(stamp, app.styles.dim()));
+    }
+    draw_line(frame, row(0), Line::from(spans));
+    // Title: at most two wrapped rows, ellipsis on the second when cut.
+    let indent = if selected { 2 } else { 0 };
+    let wrap_w = (tw - indent).max(1);
+    let mut title_lines = wrap(&one_line(&t.title, 0), wrap_w);
+    let cut = title_lines.len() > 2;
+    title_lines.truncate(2);
+    if cut {
+        let last = title_lines.len() - 1;
+        title_lines[last] = format!("{}…", clip(&title_lines[last], wrap_w - 1));
+    }
+    let title_style = if selected {
+        app.styles.selected_title()
+    } else {
+        app.styles.bold()
+    };
+    for (i, line) in title_lines.iter().enumerate() {
+        let text = if selected {
+            format!("{} {line}", if i == 0 { "▸" } else { " " })
+        } else {
+            line.clone()
+        };
+        draw_line(frame, row(1 + i as u16), Line::from(Span::styled(text, title_style)));
+    }
+    // Pills row under the title: kind and model labels, initials chip right.
+    let pill_dy = 1 + title_lines.len() as u16;
+    let initials = ticket_initials(t);
+    let chip = format!(" {initials} ");
+    let chip_w = display_width(&chip);
+    let show_chip = tw as usize > chip_w + 4;
+    let avail = if show_chip {
+        tw as usize - chip_w - 1
+    } else {
+        tw as usize
+    };
+    let labels: Vec<&str> = if t.model.is_empty() {
+        vec![t.kind.as_str()]
+    } else {
+        vec![t.kind.as_str(), t.model.as_str()]
+    };
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for label in &labels {
+        let sep = usize::from(used > 0);
+        let mut text = (*label).to_string();
+        let mut pill_w = sep + display_width(&text) + 2;
+        if used + pill_w > avail {
+            let room = avail.saturating_sub(used + sep + 2);
+            if room < 3 {
+                continue;
+            }
+            text = format!("{}…", clip(&text, room as i32 - 1));
+            pill_w = sep + display_width(&text) + 2;
+        }
+        if sep > 0 {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(format!(" {text} "), app.styles.fill_text(pill_color(label))));
+        used += pill_w;
+    }
+    if show_chip {
+        spans.push(Span::raw(" ".repeat((tw as usize - used - chip_w).saturating_sub(1))));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(chip, app.styles.fill_text(pill_color(&t.title))));
+    }
+    draw_line(frame, row(pill_dy), Line::from(spans));
 }
 
 /// Base name of a ticket's project path, for card meta lines.
@@ -446,9 +600,10 @@ fn project_base(p: &str) -> &str {
 }
 
 /// The kanban board in `area`: a totals line, then OPEN / PENDING /
-/// CLOSED columns of two-line cards across all projects (title,
-/// model · project · stamp). The selected card's title is green; each
-/// column windows around it.
+/// CLOSED columns of bordered cards across all projects (see
+/// [`kanban_card`]). Each column windows around the selected card;
+/// narrow columns or a short pane fall back to the compact two-line
+/// cards (title, model · project · stamp).
 fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) {
     if area.is_empty() || area.height < 3 || area.width < 12 {
         return;
@@ -481,7 +636,10 @@ fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) {
     let gap: u16 = 2;
     let col_w = ((area.width - 2 * gap) / 3).max(1);
     let cards_top = area.y + 2;
-    let visible = ((area.y + area.height - cards_top) / 2).max(0) as usize;
+    let avail_h = (area.y + area.height).saturating_sub(cards_top);
+    let compact = col_w < 14 || avail_h < 2 * KANBAN_CARD_STRIDE;
+    let stride: u16 = if compact { 2 } else { KANBAN_CARD_STRIDE };
+    let visible = (avail_h / stride).max(1) as usize;
     for (i, status) in TicketStatus::ALL.iter().enumerate() {
         let x = area.x + i as u16 * (col_w + gap);
         let w = if i == 2 {
@@ -497,10 +655,13 @@ fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) {
         draw_line(
             frame,
             Rect::new(x, area.y + 1, w, 1),
-            Line::from(Span::styled(
-                clip(&format!("{} [{}]", status.as_str(), cols[i].len()), w as i32),
-                header_style,
-            )),
+            Line::from(vec![
+                Span::styled(status.as_str(), header_style),
+                Span::styled(
+                    clip(&format!(" [{}]", cols[i].len()), w as i32),
+                    app.styles.dim(),
+                ),
+            ]),
         );
         if cols[i].is_empty() {
             draw_line(
@@ -518,42 +679,46 @@ fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) {
             _ => 0,
         };
         for (n, t) in cols[i].iter().skip(start).take(visible.max(1)).enumerate() {
-            let y = cards_top + 2 * n as u16;
-            if y + 1 >= area.y + area.height {
+            let y = cards_top + stride * n as u16;
+            if y >= area.y + area.height {
                 break;
             }
             let selected = app.kanban_sel.as_deref() == Some(t.id.as_str());
-            let title_style = if selected {
-                app.styles.selected_title()
-            } else {
-                app.styles.bold()
-            };
-            let title = if selected {
-                format!("▸ {}", t.title)
-            } else {
-                t.title.clone()
-            };
-            draw_line(
-                frame,
-                Rect::new(x, y, w, 1),
-                Line::from(Span::styled(clip(&title, w as i32), title_style)),
-            );
-            if y + 1 < area.y + area.height {
-                let meta = if t.model.is_empty() {
-                    t.kind.as_str().to_string()
+            if compact {
+                let title_style = if selected {
+                    app.styles.selected_title()
                 } else {
-                    t.model.clone()
+                    app.styles.bold()
                 };
-                let mut meta = format!("{meta} · {}", project_base(&t.project));
-                let when = ticket_stamp(t);
-                if !when.is_empty() {
-                    meta = format!("{meta} · {when}");
-                }
+                let title = if selected {
+                    format!("▸ {}", t.title)
+                } else {
+                    t.title.clone()
+                };
                 draw_line(
                     frame,
-                    Rect::new(x, y + 1, w, 1),
-                    Line::from(Span::styled(clip(&meta, w as i32), app.styles.dim())),
+                    Rect::new(x, y, w, 1),
+                    Line::from(Span::styled(clip(&title, w as i32), title_style)),
                 );
+                if y + 1 < area.y + area.height {
+                    let meta = if t.model.is_empty() {
+                        t.kind.as_str().to_string()
+                    } else {
+                        t.model.clone()
+                    };
+                    let mut meta = format!("{meta} · {}", project_base(&t.project));
+                    let when = ticket_stamp(t);
+                    if !when.is_empty() {
+                        meta = format!("{meta} · {when}");
+                    }
+                    draw_line(
+                        frame,
+                        Rect::new(x, y + 1, w, 1),
+                        Line::from(Span::styled(clip(&meta, w as i32), app.styles.dim())),
+                    );
+                }
+            } else if y + KANBAN_CARD_H <= area.y + area.height {
+                kanban_card(app, frame, t, x, y, w, selected);
             }
         }
     }

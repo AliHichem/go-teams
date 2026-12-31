@@ -2234,6 +2234,36 @@ mod tests {
     }
 
     #[test]
+    fn kanban_cards_are_bordered_with_pills_and_initials() {
+        let mut app = board_app();
+        app.tickets = app.agents.iter().map(kanban::Ticket::from_agent).collect();
+        app.tickets[0].model = "muse-ember".into();
+        app.kanban_sel = Some(app.tickets[0].id.clone());
+        let buf = render_buffer(&mut app, 200, 40);
+        let fg = |x: u16, y: u16| buf.cell((x, y)).map(|c| (c.symbol().to_string(), c.bg));
+        let lines: Vec<String> = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(" "))
+                    .collect::<String>()
+            })
+            .collect();
+        let text = lines.join("\n");
+        // Rounded card border, project eyebrow, kind + model pills, chip.
+        assert!(text.contains('╭'), "no card border:\n{text}");
+        assert!(text.contains("↑ mveek"), "no project eyebrow:\n{text}");
+        assert!(text.contains(" omp "), "no kind pill:\n{text}");
+        assert!(text.contains(" muse-ember "), "no model pill:\n{text}");
+        assert!(text.contains(" RM "), "no initials chip:\n{text}");
+        // The pills/chip carry a fill background, not the default.
+        let pill_row = line_of(&lines, " omp ").expect("pill row");
+        let filled = (0..buf.area.width).any(|x| {
+            fg(x, pill_row as u16).is_some_and(|(_, bg)| bg != ratatui::style::Color::Reset)
+        });
+        assert!(filled, "pills have no fill background");
+    }
+
+    #[test]
     fn kanban_arrows_walk_columns_and_enter_opens_the_agent() {
         let mut app = board_app();
         app.tickets = app.agents.iter().map(kanban::Ticket::from_agent).collect();
