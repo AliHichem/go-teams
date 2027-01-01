@@ -644,25 +644,32 @@ impl App {
     }
 
     /// Loads one closed ticket's display label (reading its whole
-    /// transcript), caching it and applying it to the board and seeded
-    /// copies. Returns true when a seeded title improved (persist it).
+    /// transcript), caching it and applying it to the board, tombstone
+    /// (`closed`) and seeded copies — the tombstone copies matter, as
+    /// every rebuild re-clones them. Returns true when a persisted
+    /// title improved (persist it).
     fn load_ticket_label(&mut self, id: &str, kind: crate::source::Kind, path: &str) -> bool {
         let label = self.feed.label(kind, Path::new(path));
         self.labels.insert(path.to_string(), label.clone());
         if label.is_empty() {
             return false;
         }
-        let mut seeded_changed = false;
         for t in self.tickets.iter_mut().filter(|t| t.id == id) {
             t.title = label.clone();
         }
-        for t in self.seeded.iter_mut().filter(|t| t.id == id) {
+        let mut changed = false;
+        for t in self
+            .closed
+            .iter_mut()
+            .chain(self.seeded.iter_mut())
+            .filter(|t| t.id == id)
+        {
             if t.title != label {
                 t.title = label.clone();
-                seeded_changed = true;
+                changed = true;
             }
         }
-        seeded_changed
+        changed
     }
 
     /// Loads the selected closed ticket's display label once, when its
@@ -2761,6 +2768,41 @@ mod tests {
             app.labels.get(path.to_str().unwrap()).map(String::as_str),
             Some("fix the pager")
         );
+    }
+
+    #[test]
+    fn tombstone_title_loads_the_session_title_and_sticks_across_rebuilds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"title","title":"Real session title"}"#,
+                "\n",
+                r#"{"type":"session","id":"e9","cwd":"/app/x","timestamp":"2026-12-24T00:00:00Z"}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":"fix the pager","timestamp":"2026-12-24T00:01:00Z"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut gone = agent("cwdname", "gonekey", 9, "/app/x", State::Working);
+        gone.session.path = path.to_string_lossy().into_owned();
+        let mut app = board_app();
+        app.closed = vec![kanban::Ticket::tombstone(&gone, SystemTime::now())];
+        app.tickets = app.closed.clone();
+        assert_eq!(app.tickets[0].title, "cwdname");
+        app.ensure_kanban_labels();
+        assert_eq!(app.tickets[0].title, "Real session title");
+        assert_eq!(app.closed[0].title, "Real session title");
+        // The next rebuild re-clones tombstones; the loaded title stays.
+        app.rebuild_tickets();
+        let t = app
+            .tickets
+            .iter()
+            .find(|t| t.id == app.closed[0].id)
+            .expect("tombstone on the board");
+        assert_eq!(t.title, "Real session title");
     }
 
     #[test]

@@ -101,7 +101,13 @@ impl Ticket {
             id: identity(ag.kind, &ag.session.path, &ag.key),
             key: ag.key.clone(),
             kind: ag.kind,
-            title: ag.name.clone(),
+            // The session title when the transcript has one; the agent
+            // name (cwd label) until it does.
+            title: if ag.session.title.is_empty() {
+                ag.name.clone()
+            } else {
+                ag.session.title.clone()
+            },
             model: ag.model.clone(),
             project: project_of(ag),
             cwd: ag.cwd.clone(),
@@ -126,7 +132,7 @@ impl Ticket {
     }
 
     /// A Closed ticket backfilled from an earlier session. The title is
-    /// the session-id stub until `App` loads the real label on selection.
+    /// the session-id stub until `App` batch-loads the real label.
     pub(super) fn from_earlier(kind: Kind, cwd: &str, project: &str, e: &Earlier) -> Ticket {
         Ticket {
             id: identity(kind, &e.path, &e.id),
@@ -246,6 +252,21 @@ mod tests {
         let mut bare = agent("k", "/elsewhere", State::Working, "");
         bare.checkout = None;
         assert_eq!(project_of(&bare), "/elsewhere");
+    }
+
+    #[test]
+    fn ticket_title_prefers_the_session_title_over_the_agent_name() {
+        let mut titled = agent("k", "/app/mveek", State::Working, "/t/a.jsonl");
+        titled.session.title = "Fix the pager".into();
+        assert_eq!(Ticket::from_agent(&titled).title, "Fix the pager");
+        // No title record yet: fall back to the agent name, and a
+        // tombstone carries the same choice.
+        let untitled = agent("k", "/app/mveek", State::Working, "/t/a.jsonl");
+        assert_eq!(Ticket::from_agent(&untitled).title, "k");
+        assert_eq!(
+            Ticket::tombstone(&titled, SystemTime::UNIX_EPOCH).title,
+            "Fix the pager"
+        );
     }
 
     #[test]
