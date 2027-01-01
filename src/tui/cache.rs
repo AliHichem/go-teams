@@ -25,6 +25,8 @@ struct StoredTicket {
     id: String,
     #[serde(default)]
     key: String,
+    #[serde(default)]
+    agent: String,
     kind: String,
     #[serde(default)]
     title: String,
@@ -77,6 +79,7 @@ impl From<&Ticket> for StoredTicket {
         StoredTicket {
             id: t.id.clone(),
             key: t.key.clone(),
+            agent: t.agent.clone(),
             kind: t.kind.as_str().to_string(),
             title: t.title.clone(),
             model: t.model.clone(),
@@ -94,6 +97,7 @@ impl StoredTicket {
         Some(Ticket {
             id: self.id,
             key: self.key,
+            agent: self.agent,
             kind: kind_named(&self.kind)?,
             title: self.title,
             model: self.model,
@@ -193,6 +197,7 @@ mod tests {
         Ticket {
             id: id.into(),
             key: id.into(),
+            agent: "someone".into(),
             kind: Kind::Omp,
             title: "card".into(),
             model: "muse".into(),
@@ -223,6 +228,7 @@ mod tests {
         assert_eq!(loaded[0].closed_at, Some(t1));
         assert_eq!(loaded[0].kind, Kind::Omp);
         assert_eq!(loaded[0].model, "muse");
+        assert_eq!(loaded[0].agent, "someone");
         assert!(loaded[0].started.is_some());
     }
 

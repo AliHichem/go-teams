@@ -616,7 +616,7 @@ impl App {
                 .into_iter()
                 .take(kanban::EARLIER_PER_WORKTREE)
             {
-                let mut t = kanban::Ticket::from_earlier(ag.kind, &ag.cwd, &project, &e);
+                let mut t = kanban::Ticket::from_earlier(ag.kind, &ag.name, &ag.cwd, &project, &e);
                 if let Some(label) = self.labels.get(&e.path) {
                     if !label.is_empty() {
                         t.title = label.clone();
@@ -2569,7 +2569,10 @@ mod tests {
         // Rounded card border, project eyebrow, dim model name, vendor
         // icon at the right of its row — no kind text, no initials chip.
         assert!(text.contains('╭'), "no card border:\n{text}");
-        assert!(text.contains("↑ mveek"), "no project eyebrow:\n{text}");
+        assert!(
+            text.contains("↑ mveek · Review mveek"),
+            "no project·agent eyebrow:\n{text}"
+        );
         assert!(
             !text.contains(" omp "),
             "kind shown as text, not icon:\n{text}"
@@ -2718,6 +2721,7 @@ mod tests {
         // An earlier-session closure on the board joins the persisted set.
         app.tickets = vec![kanban::Ticket::from_earlier(
             crate::source::Kind::Omp,
+            "mveek",
             "/app/x/mveek",
             "/app/x/mveek",
             &Earlier {
@@ -2753,6 +2757,7 @@ mod tests {
         let mut app = board_app();
         app.tickets = vec![kanban::Ticket::from_earlier(
             crate::source::Kind::Omp,
+            "mveek",
             "/app/x",
             "/app/x",
             &Earlier {

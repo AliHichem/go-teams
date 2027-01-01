@@ -475,8 +475,8 @@ fn kanban_card_h(t: &kanban::Ticket, w: u16, selected: bool) -> u16 {
 }
 
 /// One bordered ticket card at (x, y), `w` columns wide and
-/// [`kanban_card_h`] rows tall: a dim project eyebrow with the stamp at
-/// its right, the agent's avatar before the title wrapped over at most
+/// [`kanban_card_h`] rows tall: a dim project · agent eyebrow with the
+/// stamp at its right, the agent's avatar before the title wrapped over at most
 /// two rows, then a row holding the dim model name at the left and the
 /// vendor icon at the right — the reference board's card anatomy, fed
 /// only with fields a ticket has. The selected card gets a cyan border
@@ -514,7 +514,11 @@ fn kanban_card(
     // Eyebrow: project, with the stamp right-aligned when it fits.
     let stamp = ticket_stamp(t);
     let stamp_w = display_width(&stamp);
-    let eyebrow = format!("↑ {}", project_base(&t.project));
+    let eyebrow = if t.agent.is_empty() {
+        format!("↑ {}", project_base(&t.project))
+    } else {
+        format!("↑ {} · {}", project_base(&t.project), t.agent)
+    };
     let show_stamp = !stamp.is_empty() && (tw as usize) > stamp_w + 4;
     let eyebrow_w = if show_stamp {
         tw - stamp_w as i32 - 1
@@ -777,6 +781,9 @@ fn kanban_pane(app: &App, frame: &mut Frame, area: Rect) -> Vec<Placement> {
                     } else {
                         format!("{} · {}", t.model, project_base(&t.project))
                     };
+                    if !t.agent.is_empty() {
+                        meta = format!("{meta} · {}", t.agent);
+                    }
                     let when = ticket_stamp(t);
                     if !when.is_empty() {
                         meta = format!("{meta} · {when}");

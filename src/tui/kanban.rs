@@ -68,6 +68,9 @@ pub(super) struct Ticket {
     pub id: String,
     /// Agent key; empty for an earlier-only ticket.
     pub key: String,
+    /// Owning agent's display name (its cwd label), shown beside the
+    /// project on the card; empty only for pre-field cache entries.
+    pub agent: String,
     pub kind: Kind,
     pub title: String,
     pub model: String,
@@ -100,6 +103,7 @@ impl Ticket {
         Ticket {
             id: identity(ag.kind, &ag.session.path, &ag.key),
             key: ag.key.clone(),
+            agent: ag.name.clone(),
             kind: ag.kind,
             // The session title when the transcript has one; the agent
             // name (cwd label) until it does.
@@ -133,10 +137,17 @@ impl Ticket {
 
     /// A Closed ticket backfilled from an earlier session. The title is
     /// the session-id stub until `App` batch-loads the real label.
-    pub(super) fn from_earlier(kind: Kind, cwd: &str, project: &str, e: &Earlier) -> Ticket {
+    pub(super) fn from_earlier(
+        kind: Kind,
+        agent: &str,
+        cwd: &str,
+        project: &str,
+        e: &Earlier,
+    ) -> Ticket {
         Ticket {
             id: identity(kind, &e.path, &e.id),
             key: String::new(),
+            agent: agent.to_string(),
             kind,
             title: e.id.clone(),
             model: String::new(),
@@ -259,6 +270,8 @@ mod tests {
         let mut titled = agent("k", "/app/mveek", State::Working, "/t/a.jsonl");
         titled.session.title = "Fix the pager".into();
         assert_eq!(Ticket::from_agent(&titled).title, "Fix the pager");
+        assert_eq!(Ticket::from_agent(&titled).agent, "k");
+        assert_eq!(Ticket::tombstone(&titled, SystemTime::UNIX_EPOCH).agent, "k");
         // No title record yet: fall back to the agent name, and a
         // tombstone carries the same choice.
         let untitled = agent("k", "/app/mveek", State::Working, "/t/a.jsonl");
@@ -285,6 +298,7 @@ mod tests {
         let earlier = vec![
             Ticket::from_earlier(
                 Kind::Omp,
+                "mveek",
                 "/app/mveek",
                 "/app/mveek",
                 &Earlier {
@@ -295,6 +309,7 @@ mod tests {
             ),
             Ticket::from_earlier(
                 Kind::Omp,
+                "mveek",
                 "/app/mveek",
                 "/app/mveek",
                 &Earlier {
@@ -305,6 +320,7 @@ mod tests {
             ),
             Ticket::from_earlier(
                 Kind::Omp,
+                "mveek",
                 "/app/mveek",
                 "/app/mveek",
                 &Earlier {
@@ -322,6 +338,10 @@ mod tests {
         );
         assert_eq!(board[1].closed_at, Some(now));
         assert_eq!(board[2].title, "old");
+        // Live, tombstone and earlier tickets each carry their agent name.
+        assert_eq!(board[0].agent, "live");
+        assert_eq!(board[1].agent, "gone");
+        assert_eq!(board[2].agent, "mveek");
         // A tombstone for a revived agent (same key live again) drops out.
         let back = vec![agent("gone", "/app/mveek", State::Waiting, "/t/gone.jsonl")];
         let board = build_all(&back, std::slice::from_ref(&tomb), &[]);
